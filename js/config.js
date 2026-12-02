@@ -131,6 +131,10 @@ TMS.LOCATION_PRESETS = {
         gateAngle: 15,
         outboundAlt: 2200,      // 섬 방향 순항 고도(ft): 공중대기 최고층(1,800ft)보다 높게 둠(수직 분리)
         islandLaneOffset: 600, // 섬 출발 경로 중간점을 같은 노선의 섬 방향 경로에서 먼 쪽으로 띄우는 거리(m)
+        // 대기점 정렬 지점(2026-12-02): 섬에서 대기점으로 곧장 가는 방향이 대기 경로 안쪽 직선 방향과 alignAngle(도) 넘게 벌어지는 노선은
+        // 대기점 앞 alignDist(m)의 안쪽 직선 연장선 위 지점을 거쳐 그 방향으로 들어옴(대기점에서 크게 꺾지 않게 함). alignDist를 0으로 두면 쓰지 않음
+        alignDist: 3000,
+        alignAngle: 60,
         depAlt: 1200,   // 출항 보고점 통과 고도(ft)
         arrAlt: 800,    // 입항 보고점 통과 고도(ft)
         departures: { 'DEP-JAW-A': 'A', 'DEP-JAW-B': 'B', 'DEP-JAW-C': 'C', 'DEP-JAW-D': 'D' },

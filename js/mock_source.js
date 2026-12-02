@@ -278,8 +278,17 @@
     };
     // 섬 출발(섬 → 입항 대기점). 같은 노선의 섬 방향 경로(from → 섬)와 나란히 마주 보고 지나가지 않도록,
     // 중간 경로점을 섬 방향 경로에서 먼 쪽으로 V.islandLaneOffset(m)만큼 옆으로 띄움(수평 분리)
-    const islandDep = (x, to, toAlt, from) => {
+    // 대기점 정렬 지점: 섬에서 대기점으로 곧장 가는 방향이 대기 경로 안쪽 직선 방향과 V.alignAngle(도) 넘게 벌어지면,
+    // 대기점 앞 V.alignDist(m)에 안쪽 직선의 연장선 위 지점을 두어 그 방향으로 대기점에 들어오게 함.
+    // 대기하지 않는 회차에 대기점에서 크게 꺾던 것을 정렬 지점과 대기점 두 번의 완만한 선회로 나눔. 정렬 지점부터 대기 고도로 수평 비행함
+    const islandDep = (x, fix, toAlt, from, hold) => {
       const X = vp[x];
+      let to = fix, align = null;
+      if (hold && V.alignDist) {
+        const c = unit([X.e, X.n], fix);
+        const ang = Math.acos(Math.max(-1, Math.min(1, c[0] * hold.ux + c[1] * hold.uy))) * 180 / Math.PI;
+        if (ang > (V.alignAngle == null ? 60 : V.alignAngle)) { align = [fix[0] - hold.ux * V.alignDist, fix[1] - hold.uy * V.alignDist]; to = align; }
+      }
       const L = Math.hypot(to[0] - X.e, to[1] - X.n), ux = (to[0] - X.e) / L, uy = (to[1] - X.n) / L;
       const at = d => [X.e + ux * d, X.n + uy * d];
       let mid = at(L * 0.5);
@@ -291,7 +300,7 @@
         mid = [mid[0] + uy * off * side, mid[1] - ux * off * side];
       }
       const p = mkProc({ id: `DEP-${x}`, ver: '0.1', kind: '출발', vp: x,
-        pts: [[X.e, X.n, 0], [...at(1200), 500], [...mid, 1000], [to[0], to[1], toAlt]] });
+        pts: [[X.e, X.n, 0], [...at(1200), 500], [...mid, 1000], [to[0], to[1], toAlt], ...(align ? [[fix[0], fix[1], toAlt]] : [])] });
       PROCS.push(p);
       return p;
     };
@@ -300,7 +309,7 @@
       const dep = depProcs[r.dep];
       const vrp = dep.pts[dep.pts.length - 1];
       const arrHub = hubArr(r.arr, r.holdAlt);
-      return [dep, islandArr(x, vrp), islandDep(x, [arrHub.pts[0][0], arrHub.pts[0][1]], r.holdAlt, vrp), arrHub];
+      return [dep, islandArr(x, vrp), islandDep(x, [arrHub.pts[0][0], arrHub.pts[0][1]], r.holdAlt, vrp, HOLDS.find(h => h.id === arrHub.hold)), arrHub];
     });
     // 운항 주기를 모든 노선에 같게 맞춤(중심 지상 대기 고정, 남는 시간은 섬 지상 대기)
     const hubDwell = C.HUB_TURNAROUND_SEC, islandMin = C.ISLAND_MIN_TURNAROUND_SEC;
