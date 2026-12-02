@@ -7,13 +7,13 @@
 <!-- 지도 라이브러리·웹 글꼴은 vendor/에 함께 둠(오프라인판). 외부 자원은 지도 타일(3차원 보기는 지형 높이 타일 포함)뿐이며, 운영 환경(망 분리)에서는 타일도 내부에 두어야 함. -->
 <link rel="stylesheet" href="vendor/fonts/fonts.css">
 <link rel="stylesheet" href="vendor/leaflet/leaflet.css">
-<link rel="stylesheet" href="css/console.css?v=1ead1c2">
+<link rel="stylesheet" href="css/console.css?v=063cda8">
 </head>
 <body data-view="main">
 
 <!-- 상단 표시줄 -->
 <header class="topbar">
-  <div class="brand"><img class="brand__logo" src="img/logo_ab.svg?v=1ead1c2" alt="로고"><span class="brand__name">AAM TMS</span><span class="brand__sub">내부 관제</span></div>
+  <div class="brand"><img class="brand__logo" src="img/logo_ab.svg?v=063cda8" alt="로고"><span class="brand__name">AAM TMS</span><span class="brand__sub">내부 관제</span></div>
   <nav class="tabs" id="tabs"></nav>
   <div class="top-right">
     <span class="screen-pos" id="screen-pos" hidden></span>
@@ -109,9 +109,17 @@
 
       <div class="map-ctl">
         <div class="ctl-top">
-          <button type="button" class="ctl-btn ctl-btn--3d" id="btn-3d" title="3차원 보기 켜기·끄기" aria-pressed="false">3D</button>
+          <!-- 지도 보기 전환: 2차원(평면 지도) / 3차원(지형·고도). 3차원은 처음 켤 때 라이브러리를 불러옴 -->
+          <div class="view-seg" id="view-seg" role="group" aria-label="지도 보기 전환">
+            <button type="button" data-mode="2d" class="is-on" aria-pressed="true" title="2차원 보기(평면 지도)">
+              <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 5.6l4.6-1.9 4.8 1.9L17 3.7v10.7l-4.6 1.9-4.8-1.9L3 16.3z"/><path d="M7.6 3.7v10.7M12.4 5.6v10.7"/></svg><span>2D</span>
+            </button>
+            <button type="button" data-mode="3d" id="btn-3d" aria-pressed="false" title="3차원 보기(지형·고도)">
+              <svg viewBox="0 0 20 20" aria-hidden="true"><path class="view-seg__top" d="M10 2.6l6.4 3.7L10 10 3.6 6.3z"/><path d="M3.6 6.3v7.4l6.4 3.7 6.4-3.7V6.3M10 10v7.4"/></svg><span>3D</span>
+            </button>
+          </div>
           <button type="button" class="ctl-btn ctl-btn--text" id="btn-assets" title="기체 목록">
-            <svg viewBox="0 0 20 20"><path d="M5 5.5h11l-2 9H3z"/></svg>기체
+            <svg viewBox="0 0 20 20"><path d="M5 5.5h11l-2 9H3z"/></svg><span>기체</span>
           </button>
         </div>
         <div class="ctl-row">
@@ -394,15 +402,15 @@
 <div class="closed-overlay">연동 창 종료 요청을 받음. 이 창은 닫아도 됨.</div>
 
 <script src="vendor/leaflet/leaflet.js"></script>
-<script src="js/config.js?v=1ead1c2"></script>
-<script src="js/i18n.js?v=1ead1c2"></script>
-<script src="js/mock_source.js?v=1ead1c2"></script>
-<script src="js/abfap_source.js?v=1ead1c2"></script>
-<script src="js/store.js?v=1ead1c2"></script>
-<script src="js/map_view.js?v=1ead1c2"></script>
-<script src="js/map3d_view.js?v=1ead1c2"></script>
-<script src="js/panels.js?v=1ead1c2"></script>
-<script src="js/ontology.js?v=1ead1c2"></script>
-<script src="js/app.js?v=1ead1c2"></script>
+<script src="js/config.js?v=063cda8"></script>
+<script src="js/i18n.js?v=063cda8"></script>
+<script src="js/mock_source.js?v=063cda8"></script>
+<script src="js/abfap_source.js?v=063cda8"></script>
+<script src="js/store.js?v=063cda8"></script>
+<script src="js/map_view.js?v=063cda8"></script>
+<script src="js/map3d_view.js?v=063cda8"></script>
+<script src="js/panels.js?v=063cda8"></script>
+<script src="js/ontology.js?v=063cda8"></script>
+<script src="js/app.js?v=063cda8"></script>
 </body>
 </html>

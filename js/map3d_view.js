@@ -32,7 +32,7 @@
   const WANT_3D = q.get('map') === '3d' || q.get('view') === '3d';
 
   let mode = '2d', switching = false, bound = false, libs = null;
-  let el2d = null, el3d = null, labelsEl = null, btn3d = null;
+  let el2d = null, el3d = null, labelsEl = null, btn3d = null, segBtns = [];
   let map = null, ready = false;
   let chosen = 'satellite', eff = 'satellite', terrainOn = false;
   const tileErr = { img: 0, dem: 0 };
@@ -849,7 +849,7 @@
   }
   function markMode() {
     document.body.classList.toggle('map-3d', mode === '3d');
-    if (btn3d) { btn3d.classList.toggle('is-on', mode === '3d'); btn3d.setAttribute('aria-pressed', mode === '3d' ? 'true' : 'false'); }
+    segBtns.forEach(b => { const on = b.dataset.mode === mode; b.classList.toggle('is-on', on); b.setAttribute('aria-pressed', on ? 'true' : 'false'); });
   }
   function show2d() {
     mode = '2d';
@@ -897,7 +897,9 @@
     el3d = document.getElementById('map3d');
     btn3d = document.getElementById('btn-3d');
     if (!el3d) return;
-    if (btn3d) btn3d.addEventListener('click', () => setMode(mode === '3d' ? '2d' : '3d'));
+    // 보기 전환 단추(2D / 3D): 누른 쪽 보기로 바꿈
+    segBtns = Array.from(document.querySelectorAll('#view-seg [data-mode]'));
+    segBtns.forEach(b => b.addEventListener('click', () => setMode(b.dataset.mode)));
     const on = (id, ev, fn) => { const el = document.getElementById(id); if (el) el.addEventListener(ev, fn); };
     const in3d = fn => () => { if (mode === '3d' && ready) fn(); };
     on('zoom-in', 'click', in3d(() => { userMoved = true; map.zoomIn(); }));
