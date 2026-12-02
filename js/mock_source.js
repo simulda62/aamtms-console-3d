@@ -229,10 +229,14 @@
         pts: [[H0[0], H0[1], 0], [g[0], g[1], 500], [L[0], L[1], V.depAlt]] });
       PROCS.push(depProcs[id]);
     });
-    // 공중대기점: 대기 경로 안쪽 방향은 버티포트 쪽, 경로는 바깥쪽으로 뻗음
+    // 공중대기점: 대기 경로 안쪽 직선(기점으로 들어오는 방향)을 대기 뒤에 이어지는 구간 방향에 맞춤(이탈이 완만해지도록).
+    // 이 대기점을 쓰는 입항 절차가 여럿이면 각 절차의 다음 구간(기점 → 보고점 입항 항로) 방향의 가운데로 둠. 쓰는 절차가 없으면 버티포트 쪽
     HOLDS = Object.entries(V.holds).map(([id, h]) => {
-      const q = polar(h.bearing, h.dist), u0 = unit(q, H0);
-      // 대기 경로 방향: 버티포트를 향하는 방향에서 rotate(도, 시계 방향 +)만큼 돌림
+      const q = polar(h.bearing, h.dist);
+      const next = Object.values(V.arrivals).filter(a => a.hold === id).map(a => unit(q, lanePt(a.vrp, -1)));
+      const sum = next.reduce((s2, d) => [s2[0] + d[0], s2[1] + d[1]], [0, 0]);
+      const u0 = Math.hypot(sum[0], sum[1]) > 1e-6 ? sum : unit(q, H0);
+      // rotate(도, 시계 방향 +): 위 방향에서 더 돌릴 각(기본 0)
       const hd = Math.atan2(u0[0], u0[1]) + (h.rotate || 0) * Math.PI / 180;
       const u = [Math.sin(hd), Math.cos(hd)];
       const hold = { id, turn: h.turn === 'L' ? -1 : 1, e: q[0], n: q[1], ux: u[0], uy: u[1], ll: toLL(q[0], q[1]), alts: [] };

@@ -117,10 +117,11 @@ TMS.LOCATION_PRESETS = {
           C: { bearing: 60, dist: 2000 },
           D: { bearing: 120, dist: 2000 },
         },
-        // rotate: 대기 경로 방향 회전(도, 시계 방향 +). 기본 방향은 안쪽 직선이 버티포트를 향함.
+        // 대기 경로 방향(안쪽 직선이 기점으로 들어오는 방향)은 대기 뒤에 이어지는 구간 방향에 맞춤(2026-12-02, 이탈을 완만하게):
+        // 이 대기점을 쓰는 입항 절차들의 다음 구간(기점 → 보고점 입항 항로) 방향의 가운데. rotate: 거기서 더 돌릴 각(도, 시계 방향 +)
         holds: {
-          'HOLD-W': { bearing: 270, dist: 3000, turn: 'R', rotate: -90 },
-          'HOLD-E': { bearing: 90, dist: 3000, turn: 'R', rotate: 90 },
+          'HOLD-W': { bearing: 270, dist: 3000, turn: 'R', rotate: 0 },
+          'HOLD-E': { bearing: 90, dist: 3000, turn: 'R', rotate: 0 },
         },
         gateDist: 1000, // 이륙 후 상승 지점·최종 접근점: 버티포트에서 1km
         // 출항·입항 항로 분리(우측 통행): 보고점 양옆으로 laneOffset(m)씩 띄운 출항 항로(바깥 방향 오른쪽)와 입항 항로(바깥 방향 왼쪽)를 씀.
