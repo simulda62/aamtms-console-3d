@@ -10,6 +10,7 @@
   const LAT0 = C.MAP_CENTER[0], LON0 = C.MAP_CENTER[1];
   const M_LAT = 111320, M_LON = 111320 * Math.cos(LAT0 * Math.PI / 180);
   const KT = 0.514444; // m/s
+  const G = 9.80665;   // m/s²
   // 가상 경로는 기준점 남쪽(육지) 위주로 배치함(북쪽 좌표를 뒤집음)
   const toLL = (e, n) => [LAT0 + n / M_LAT, LON0 + e / M_LON];
   const SHIFT = (TMS.LOCATION && TMS.LOCATION.shift) || [0, 0];
@@ -38,16 +39,39 @@
         if (nx[0] !== pt[0] || nx[1] !== pt[1]) nodes.push({ e: pt[0], n: pt[1], alt: pt[2], proc: null, seg: -1, dwell: 0 });
       });
     });
-    let T = 0;
+    // 구간 기하(길이·방향·양 끝 속도)
     nodes.forEach((nd, i) => {
       const nx = nodes[(i + 1) % nodes.length];
       const len = Math.hypot(nx.e - nd.e, nx.n - nd.n);
-      const v0 = speedFor(nd.alt) * KT, v1 = speedFor(nx.alt) * KT;
       Object.assign(nd, {
-        t0: T, len, v0, v1, nx, dur: len / ((v0 + v1) / 2),
+        len, v0: speedFor(nd.alt) * KT, v1: speedFor(nx.alt) * KT, nx,
         ue: (nx.e - nd.e) / len, un: (nx.n - nd.n) / len,
         hdg: (Math.atan2(nx.e - nd.e, nx.n - nd.n) * 180 / Math.PI + 360) % 360,
       });
+    });
+    // 경로점 선회(통과 전 선회, 가상 예시 값): 공중의 경로점마다 앞 구간과 뒤 구간에 접하는 호를 정함(지상·버티포트 제외)
+    nodes.forEach((nd, i) => {
+      const pv = nodes[(i - 1 + nodes.length) % nodes.length];
+      nd.turn = null;
+      if (nd.dwell || !(nd.alt > 0) || !(pv.len > 1) || !(nd.len > 1)) return;
+      const dot = Math.max(-1, Math.min(1, pv.ue * nd.ue + pv.un * nd.un));
+      const th = Math.acos(dot); // 방향 변화(rad)
+      if (th < 2 * Math.PI / 180 || th > 175 * Math.PI / 180) return;
+      const v = nd.v0;
+      const r0 = Math.max(v * v / (G * Math.tan(C.TURN_BANK_DEG * Math.PI / 180)), v / (C.TURN_RATE_DPS * Math.PI / 180));
+      const d = Math.min(r0 * Math.tan(th / 2), C.TURN_LEG_FRAC * pv.len, C.TURN_LEG_FRAC * nd.len); // 선회 시작 거리(경로점 앞뒤)
+      const r = d / Math.tan(th / 2);
+      const sign = pv.ue * nd.un - pv.un * nd.ue < 0 ? 1 : -1; // +1 오른쪽 선회(기수 증가), -1 왼쪽 선회
+      const se = nd.e - pv.ue * d, sn = nd.n - pv.un * d;     // 선회 시작점
+      const oe = se + pv.un * r * sign, on = sn - pv.ue * r * sign; // 선회 중심
+      nd.turn = { d, r, th, sign, oe, on, sx: se - oe, sy: sn - on, h1: pv.hdg, half: r * th / 2 };
+    });
+    // 구간 시간: 호를 따라 실제로 가는 거리(L)를 구간 속도로 지남. 선회로 길이 짧아진 만큼 구간 시간도 줄어듦
+    let T = 0;
+    nodes.forEach(nd => {
+      nd.L = segLen(nd, null);
+      nd.t0 = T;
+      nd.dur = nd.L / ((nd.v0 + nd.v1) / 2);
       T += nd.dwell + nd.dur;
     });
     const period = T;
@@ -237,6 +261,84 @@
   }
   const vpName = id => { const v = VERTIPORTS.find(x => x.id === id); return v && v.name ? v.name : id; };
 
+  // 절차선(표시용): 구간마다 선회 호를 넣은 기준 경로 조각을 모음. p.paths[구간] = [[위도, 경도, 고도(ft)] 점 배열, ...]
+  // 같은 절차가 여러 노선에서 쓰이면 이어지는 절차에 따라 끝의 호가 달라지므로 서로 다른 조각을 모두 둠.
+  // 공중대기 기점은 대기할 때 상공 통과이므로 호가 없는 조각도 함께 둠
+  (function buildProcPaths() {
+    const byProcId = Object.fromEntries(PROCS.map(p => [p.id, p]));
+    const seen = {};
+    PROCS.forEach(p => { p.paths = p.pts.slice(0, -1).map(() => []); });
+    const add = (nd, noTurn) => {
+      const p = nd.proc && byProcId[nd.proc.id];
+      if (!p || !p.paths[nd.seg]) return;
+      segPieces(nd, noTurn).forEach(pc => {
+        const key = `${p.id}/${nd.seg}/${pc.map(q => q.map(Math.round).join(',')).join(';')}`;
+        if (seen[key]) return;
+        seen[key] = true;
+        p.paths[nd.seg].push(pc.map(q => { const ll = toLL(q[0], q[1]); return [ll[0], ll[1], q[2]]; }));
+      });
+    };
+    const isFix = x => !!(x.proc && x.proc.hold && x.seg === 0 && x.turn);
+    LOOPS.forEach(loop => loop.nodes.forEach(nd => {
+      add(nd, null);
+      const fix = isFix(nd) ? nd : isFix(nd.nx) ? nd.nx : null;
+      if (fix) add(nd, fix);
+    }));
+  })();
+
+  // 호 위의 위치. a: 선회 시작점부터 돈 각(rad, 0 ~ th)
+  function arcPos(tn, a) {
+    const cs = Math.cos(a), sn = Math.sin(a) * tn.sign;
+    return { e: tn.oe + tn.sx * cs + tn.sy * sn, n: tn.on - tn.sx * sn + tn.sy * cs, hdg: (tn.h1 + tn.sign * a * 180 / Math.PI + 360) % 360 };
+  }
+  // 구간 nd를 세 부분으로 봄: 시작 경로점 선회의 뒤쪽 절반 · 직선 · 끝 경로점 선회의 앞쪽 절반.
+  // noTurn: 호를 쓰지 않을 경로점(공중대기 기점에서 대기할 때는 상공 통과이므로 그 점까지 곧게 감)
+  function segParts(nd, noTurn) {
+    const t0 = nd.turn, t1 = nd.nx.turn;
+    const use0 = !!t0 && nd !== noTurn, use1 = !!t1 && nd.nx !== noTurn;
+    const d0 = t0 ? t0.d : 0, d1 = t1 ? t1.d : 0;
+    return { t0, t1, use0, use1, d0, d1, a: t0 ? (use0 ? t0.half : d0) : 0, mid: nd.len - d0 - d1, b: t1 ? (use1 ? t1.half : d1) : 0 };
+  }
+  // 구간을 실제로 가는 거리(m)
+  function segLen(nd, noTurn) { const p = segParts(nd, noTurn); return p.a + p.mid + p.b; }
+  // 구간 nd에서 실제로 간 거리 s(m)인 곳의 위치·기수
+  function segPos(nd, s, noTurn) {
+    const p = segParts(nd, noTurn);
+    if (s < p.a) return p.use0 ? arcPos(p.t0, p.t0.th / 2 + (s / p.a) * p.t0.th / 2) : { e: nd.e + nd.ue * s, n: nd.n + nd.un * s, hdg: nd.hdg };
+    if (s <= p.a + p.mid || !p.t1) { const x = p.d0 + (s - p.a); return { e: nd.e + nd.ue * x, n: nd.n + nd.un * x, hdg: nd.hdg }; }
+    const u = Math.min(p.b, s - p.a - p.mid);
+    if (p.use1) return arcPos(p.t1, (u / p.b) * p.t1.th / 2);
+    const x = nd.len - p.d1 + u;
+    return { e: nd.e + nd.ue * x, n: nd.n + nd.un * x, hdg: nd.hdg };
+  }
+  // 절차선(표시용) 조각: 구간의 세 부분을 각각 [동, 북, 고도(ft)] 점 배열로 냄
+  function segPieces(nd, noTurn) {
+    const p = segParts(nd, noTurn), L = p.a + p.mid + p.b;
+    const at = s => { const q = segPos(nd, s, noTurn); return [q.e, q.n, nd.alt + (nd.nx.alt - nd.alt) * s / L]; };
+    const run = (a, b, n) => Array.from({ length: n + 1 }, (_, i) => at(a + (b - a) * i / n));
+    const out = [];
+    if (p.a) out.push(run(0, p.a, p.use0 ? 10 : 1));
+    out.push(run(p.a, p.a + p.mid, 1));
+    if (p.b) out.push(run(p.a + p.mid, L, p.use1 ? 10 : 1));
+    return out;
+  }
+
+  // 구간 nd에 들어선 뒤 t초(지상 대기 제외)의 위치·속도. noTurn 경로점에서 호를 쓰지 않는 경우는 그만큼 길이 길고 시간도 더 걸림
+  const segDur = (nd, noTurn) => segLen(nd, noTurn) / ((nd.v0 + nd.v1) / 2);
+  function segState(nd, t, noTurn) {
+    const Lv = noTurn && (nd === noTurn || nd.nx === noTurn) ? segLen(nd, noTurn) : nd.L;
+    const dur = Lv / ((nd.v0 + nd.v1) / 2);
+    const a = (nd.v1 - nd.v0) / dur;
+    t = Math.max(0, Math.min(dur, t));
+    const f = Math.min(1, (nd.v0 * t + 0.5 * a * t * t) / Lv);
+    const q = segPos(nd, f * Lv, noTurn);
+    return {
+      e: q.e, n: q.n,
+      alt: nd.alt + (nd.nx.alt - nd.alt) * f, gs: (nd.v0 + a * t) / KT,
+      vs: (nd.nx.alt - nd.alt) / dur * 60, hdg: q.hdg, nd, ground: false, f,
+    };
+  }
+
   function routeAt(loop, tau) {
     const P = loop.period, nodes = loop.nodes;
     tau = ((tau % P) + P) % P;
@@ -246,14 +348,7 @@
     }
     const lt = tau - nd.t0;
     if (lt < nd.dwell) return { e: nd.e, n: nd.n, alt: 0, gs: 0, vs: 0, hdg: nd.hdg, nd, ground: true, f: 0 };
-    const t = lt - nd.dwell;
-    const a = (nd.v1 - nd.v0) / nd.dur;
-    const f = Math.min(1, (nd.v0 * t + 0.5 * a * t * t) / nd.len);
-    return {
-      e: nd.e + (nd.nx.e - nd.e) * f, n: nd.n + (nd.nx.n - nd.n) * f,
-      alt: nd.alt + (nd.nx.alt - nd.alt) * f, gs: (nd.v0 + a * t) / KT,
-      vs: (nd.nx.alt - nd.alt) / nd.dur * 60, hdg: nd.hdg, nd, ground: false, f,
-    };
+    return segState(nd, lt - nd.dwell, null);
   }
 
   // 실증기 2대 + 가상기체 6대 (가상). 노선(순환 경로)에 차례로 배정하고 같은 노선 안에서는 간격을 고르게 둠.
@@ -307,8 +402,12 @@
     if (fixIdx < 0) return;
     const island = lp.stops.find(st => st.vp !== n[fixIdx].proc.vp);
     const fixNode = n[fixIdx];
+    // 대기하는 회차에는 기점을 상공 통과함(호를 그리지 않고 기점까지 곧게 가서 대기 경로로 들어가고, 기점에서 곧게 나옴).
+    // 그만큼 기점 앞 구간(d1초)과 뒤 구간(d2초)이 더 걸리므로, 섬 출발을 d1+d2초 더 앞당겨 착륙 시각을 그대로 둠
+    const pvNode = n[(fixIdx - 1 + n.length) % n.length];
+    const d1 = segDur(pvNode, fixNode) - pvNode.dur, d2 = segDur(fixNode, fixNode) - fixNode.dur;
     ac.hold = {
-      ref: HOLDS.find(h => h.id === fixNode.proc.hold), alt: fixNode.alt, fixNode,
+      ref: HOLDS.find(h => h.id === fixNode.proc.hold), alt: fixNode.alt, fixNode, pvNode, d1, d2, extra: d1 + d2,
       tauD: island.tArr + island.dwell, tauF: fixNode.t0, island, maxLaps: 0,
     };
   });
@@ -324,7 +423,7 @@
       const mine = list.find(x => x.ac === ac.id && Math.abs(x.s - s0) < 1e-6);
       const others = list.filter(x => x !== mine);
       for (let laps = 2; laps >= 0; laps--) {
-        const H = laps * HOLD_LAP_SEC;
+        const H = laps ? laps * HOLD_LAP_SEC + ac.hold.extra : 0;
         const win = { s: ((s0 - H) % P + P) % P, d: st.toDur + H, ac: ac.id };
         if (laps === 0 || others.every(o => !clash(win, o, P))) {
           ac.hold.maxLaps = laps;
@@ -356,19 +455,26 @@
     const laps = h ? holdLaps(ac, m) : 0;
     if (laps) {
       const H = laps * HOLD_LAP_SEC;
-      if (x >= h.tauD - H && x < h.tauF - H) return { ...routeAt(ac.loop, x + H), holdEdge: (h.tauF - H) - x };
-      if (x >= h.tauF - H && x < h.tauF) {
-        const el = x - (h.tauF - H);
+      // 대기하는 회차: 섬 출발을 앞당김(tA) → 기점까지 곧게 감 → 기점 상공에서 대기 시작(tH0) → 대기 끝(tH1) → 기점에서 곧게 나옴
+      const tA = h.tauD - H - h.extra, tH0 = h.tauF - H - h.d2, tH1 = h.tauF - h.d2;
+      if (x >= tA && x < tH0) {
+        const tau2 = x + H + h.extra; // 노선 시간축으로 옮긴 시각
+        const r1 = tau2 >= h.pvNode.t0 ? segState(h.pvNode, tau2 - h.pvNode.t0, h.fixNode) : routeAt(ac.loop, tau2);
+        return { ...r1, holdEdge: tH0 - x };
+      }
+      if (x >= tH1 && x < h.tauF + h.fixNode.dur) return { ...segState(h.fixNode, x - tH1, h.fixNode), holdEdge: x - tH1 };
+      if (x >= tH0 && x < tH1) {
+        const el = x - tH0;
         const q = holdPos(h.ref, el * HOLD_V);
         const nd = h.fixNode;
         return {
           e: q.e, n: q.n, alt: h.alt, gs: C.HOLD_SPEED_KT, vs: 0, hdg: q.hdg, nd, ground: false, f: 0,
-          holding: { fix: h.ref.id, lap: Math.min(laps, Math.floor(el / HOLD_LAP_SEC) + 1), laps, until: (m * P + h.tauF - ac.phase) * 1000 },
+          holding: { fix: h.ref.id, lap: Math.min(laps, Math.floor(el / HOLD_LAP_SEC) + 1), laps, until: (m * P + tH1 - ac.phase) * 1000 },
         };
       }
     }
     const r0 = routeAt(ac.loop, x);
-    if (laps && x >= h.tauF) r0.holdEdge = x - h.tauF;
+    if (laps && x >= h.tauF) r0.holdEdge = x - (h.tauF - h.d2);
     return r0;
   }
 
@@ -428,7 +534,8 @@
     // 경로가 꺾이는 경로점 앞뒤 400m에서는 이탈 폭을 줄여 모퉁이에서 위치가 튀지 않게 함
     const cornerFade = r.holding || r.ground ? 0 : Math.max(0, Math.min(1, Math.min(r.f * r.nd.len, (1 - r.f) * r.nd.len) / 400));
     const off = ev && ev.kind === 'lateral' && !r.holding ? 320 * Math.sin(Math.PI * ev.u / ev.dur) * lowFade * holdFade * cornerFade : 0;
-    const e = r.e + r.nd.un * off, n = r.n - r.nd.ue * off;
+    const hr = r.hdg * Math.PI / 180; // 이탈 방향은 지금 기수의 오른쪽(선회 중에도 맞게)
+    const e = r.e + Math.cos(hr) * off, n = r.n - Math.sin(hr) * off;
     const vs = ev && ev.kind === 'descent' && !r.ground ? -1500 : r.vs;
     const gs = ev && ev.kind === 'speed' && !r.ground ? r.gs + 30 : r.gs;
     return { ...r, e, n, off, vs, gs, ev };
@@ -439,7 +546,7 @@
   // - 롤: 기수 변화율과 속도로 본 정상 선회 경사각 atan(v·ω/g). 기수 변화율은 앞뒤 2초·5초 구간의 평균이라
   //   경로점에서 꺾일 때 몇 초에 걸쳐 기울었다가 돌아옴. 오른쪽 선회가 +, ±30도로 제한
   // - 지상에서는 둘 다 0. 시각에 대한 결정적 함수이므로 여러 창이 같은 값을 냄
-  const ATT_W1 = 2000, ATT_W2 = 5000, G = 9.80665;
+  const ATT_W1 = 2000, ATT_W2 = 5000;
   const wrap180 = d => ((d + 540) % 360) - 180;
   const clampAbs = (v, lim) => Math.max(-lim, Math.min(lim, v));
   function attitude(ac, t, k) {
@@ -734,9 +841,9 @@
             const fixAt = isHub ? tArr - (P - hd.tauF) * 1000 : null;
             arrivals.push({ id: `${ac.id}@A${tArr}`, ac: ac.id, virtual: ac.virtual, vp, from: st.from, proc: st.arrProc.id,
               plan: plan(tArr), tStart: tArr - st.appDur * 1000, tEvent: tArr, landMs: st.landDur * 1000,
-              hold: lapsArr ? { fix: st.arrProc.hold, laps: lapsArr, start: fixAt - H, end: fixAt, lapMs: HOLD_LAP_SEC * 1000 } : null });
+              hold: lapsArr ? { fix: st.arrProc.hold, laps: lapsArr, start: fixAt - H - hd.d2 * 1000, end: fixAt - hd.d2 * 1000, lapMs: HOLD_LAP_SEC * 1000 } : null });
           }
-          const tDepAct = tDep - lapsDep * HOLD_LAP_SEC * 1000;
+          const tDepAct = tDep - (lapsDep ? lapsDep * HOLD_LAP_SEC + hd.extra : 0) * 1000;
           if (tDepAct >= t0 && tDepAct <= t1) {
             departures.push({ id: `${ac.id}@D${tDep}`, ac: ac.id, virtual: ac.virtual, vp, to: st.to, proc: st.depProc.id,
               plan: plan(tDep), tPad: tArr, tEvent: tDepAct, tEnd: tDepAct + st.depDur * 1000, toMs: st.toDur * 1000, early: lapsDep > 0 });

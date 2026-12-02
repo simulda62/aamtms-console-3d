@@ -45,6 +45,13 @@ TMS.config = {
   NETWORK_CYCLE_SEC: 1800,
   HUB_TURNAROUND_SEC: 90,
   ISLAND_MIN_TURNAROUND_SEC: 120,
+  // 경로점 선회(가상 예시 값, 2026-12-02): 경로점에서 각지게 꺾지 않고 통과 전 선회(fly-by)로 호를 그리며 다음 구간에 올라탐.
+  // 계기비행 절차 설계의 일반 원칙(선회 반경 = 속도² ÷ (g × tan 경사각), 선회 시작 거리 = 반경 × tan(방향 변화 ÷ 2))을 본뜬 것이며 실제 절차 기준이 아님.
+  // 선회 반경은 설계 경사각(TURN_BANK_DEG) 이하이면서 선회율(TURN_RATE_DPS, 도/초) 이하가 되는 값. 앞뒤 선회가 겹치지 않게 선회 시작 거리는 구간 길이의 TURN_LEG_FRAC 이내로 줄임.
+  // 공중대기 기점은 대기할 때 상공 통과(fly-over)로 둠. 호가 각진 길보다 짧은 만큼 구간 시간이 줄어듦(운항 주기·이착륙 시각은 이 길이로 다시 계산됨)
+  TURN_BANK_DEG: 20,
+  TURN_RATE_DPS: 3,
+  TURN_LEG_FRAC: 0.45,
   // 공중대기: 대기 경로(경주로형) 반경·직선 길이(m), 대기 속도(kt), 회차별 공중대기 발생 확률(1바퀴/2바퀴 누적)
   HOLD_TURN_RADIUS_M: 450,
   HOLD_LEG_M: 1200,

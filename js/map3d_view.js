@@ -457,18 +457,18 @@
     const dropMat = new T.MeshBasicMaterial({ color: COLORS.proc, transparent: true, opacity: 0.28, depthWrite: false });
     M.PROCS.forEach(p => {
       const alts = p.pts.map(pt => (pt[2] == null ? null : pt[2]));
-      const pts = pathPoints(p.ll, alts);
       const active = selProc && selProc.id === p.id;
-      if (!active) addStrip(pts, 2, COLORS.proc, 0.6, MAT.dash56, 11);
-      else {
-        // 선택 기체의 절차: 현재 구간은 실선 강조, 나머지는 밝은 점선(2차원 보기와 같은 뜻)
-        let run = [];
-        const flush = seg => { if (run.length > 1) { if (seg === selProc.seg) addStrip(run, 3.5, COLORS.procSeg, 1, null, 0); else addStrip(run, 2.5, COLORS.procActive, 0.9, MAT.dash54, 9); } };
-        pts.forEach((q, i) => {
-          if (i && q.seg !== pts[i - 1].seg) { flush(pts[i - 1].seg); run = [pts[i - 1]]; }
-          run.push(q);
+      // 구간마다 그림. 경로점 선회(호)를 넣은 기준 경로 조각(p.paths)이 있으면 그것으로, 없으면 경로점을 곧게 이음
+      // 선택 기체의 절차: 현재 구간은 실선 강조, 나머지는 밝은 점선(2차원 보기와 같은 뜻)
+      for (let i = 0; i < p.segCount; i++) {
+        const pcs = p.paths && p.paths[i] && p.paths[i].length
+          ? p.paths[i].map(pc => pathPoints(pc.map(q => [q[0], q[1]]), pc.map(q => q[2])))
+          : [pathPoints([p.ll[i], p.ll[i + 1]], [alts[i], alts[i + 1]])];
+        pcs.forEach(pts => {
+          if (!active) addStrip(pts, 2, COLORS.proc, 0.6, MAT.dash56, 11);
+          else if (i === selProc.seg) addStrip(pts, 3.5, COLORS.procSeg, 1, null, 0);
+          else addStrip(pts, 2.5, COLORS.procActive, 0.9, MAT.dash54, 9);
         });
-        if (pts.length) flush(pts[pts.length - 1].seg);
       }
       // 경로점: 작은 구와 지면까지의 가는 기둥(고도가 읽히도록)
       p.ll.slice(1, -1).forEach((ll, i) => {

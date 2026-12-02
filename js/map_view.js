@@ -91,10 +91,20 @@
     acLayer = L.layerGroup().addTo(map);
 
     // 가상 예시 절차
+    // 절차선: 경로점 선회(호)를 넣은 기준 경로 조각(p.paths)이 있으면 그것으로 그림. 평면에서 같은 조각은 한 번만 그림
+    const segLines = (p, i) => {
+      const pcs = p.paths && p.paths[i];
+      if (!pcs || !pcs.length) return [p.ll[i], p.ll[i + 1]];
+      const seen = {};
+      return pcs.map(pc => pc.map(q => [q[0], q[1]])).filter(pc => {
+        const k = pc.map(q => `${q[0].toFixed(5)},${q[1].toFixed(5)}`).join(';');
+        return seen[k] ? false : (seen[k] = true);
+      });
+    };
     M.PROCS.forEach(p => {
       procSegs[p.id] = [];
       for (let i = 0; i < p.segCount; i++) {
-        procSegs[p.id].push(L.polyline([p.ll[i], p.ll[i + 1]], { color: COLORS.proc, weight: 1.5, opacity: 0.45, dashArray: '5 6', interactive: false }).addTo(procLayer));
+        procSegs[p.id].push(L.polyline(segLines(p, i), { color: COLORS.proc, weight: 1.5, opacity: 0.45, dashArray: '5 6', interactive: false }).addTo(procLayer));
       }
       p.ll.slice(1, -1).forEach(ll => {
         L.circleMarker(ll, { radius: 2.5, color: COLORS.proc, weight: 1, opacity: 0.6, fillColor: '#111', fillOpacity: 1, interactive: false }).addTo(procLayer);
