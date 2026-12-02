@@ -11,6 +11,66 @@
   const M_LAT = 111320, M_LON = 111320 * Math.cos(LAT0 * Math.PI / 180);
   const KT = 0.514444; // m/s
   const G = 9.80665;   // m/s²
+  const wrap180 = d => ((d + 540) % 360) - 180;
+  const clampAbs = (v, lim) => Math.max(-lim, Math.min(lim, v));
+
+  // ---- 곡선 경로(원호·직선 잇기) ----
+  // 자세: { e, n, hdg }(동·북 m, 기수 도). 경로는 원호(L 왼쪽·R 오른쪽)와 직선(S) 조각을 이어 만듦
+  const TAU = Math.PI * 2, RAD = Math.PI / 180;
+  const mod2pi = a => { a = ((a % TAU) + TAU) % TAU; return a > TAU - 1e-9 ? 0 : a; };
+  // 조각 배열로 경로를 만듦. 조각: { k: 'L' | 'R' | 'S', len(m), R(m, 원호만) }
+  function mkPath(start, pieces) {
+    let x = start.e, y = start.n, th = (90 - start.hdg) * RAD, s0 = 0;
+    const ps = [];
+    pieces.forEach(pc => {
+      if (!(pc.len > 1e-6)) return;
+      ps.push({ ...pc, x, y, th, s0 });
+      if (pc.k === 'S') { x += Math.cos(th) * pc.len; y += Math.sin(th) * pc.len; }
+      else {
+        const sg = pc.k === 'L' ? 1 : -1, a = sg * pc.len / pc.R;
+        x += sg * pc.R * (Math.sin(th + a) - Math.sin(th)); y += sg * pc.R * (Math.cos(th) - Math.cos(th + a)); th += a;
+      }
+      s0 += pc.len;
+    });
+    return { ps, len: s0, end: { e: x, n: y, hdg: ((90 - th / RAD) % 360 + 360) % 360 }, turn: ps.reduce((t, pc) => t + (pc.k === 'S' ? 0 : pc.len / pc.R), 0) };
+  }
+  // 경로 시작점에서 s(m) 간 곳의 위치·기수
+  function pathAt(path, s) {
+    const ps = path.ps;
+    if (!ps.length) return { ...path.end };
+    let pc = ps[ps.length - 1];
+    for (let i = 0; i < ps.length; i++) { if (s < ps[i].s0 + ps[i].len) { pc = ps[i]; break; } }
+    const u = Math.max(0, Math.min(pc.len, s - pc.s0));
+    let x, y, th = pc.th;
+    if (pc.k === 'S') { x = pc.x + Math.cos(th) * u; y = pc.y + Math.sin(th) * u; }
+    else {
+      const sg = pc.k === 'L' ? 1 : -1, a = sg * u / pc.R;
+      x = pc.x + sg * pc.R * (Math.sin(th + a) - Math.sin(th)); y = pc.y + sg * pc.R * (Math.cos(th) - Math.cos(th + a)); th += a;
+    }
+    return { e: x, n: y, hdg: ((90 - th / RAD) % 360 + 360) % 360 };
+  }
+  // 두 자세를 반지름 R의 원호-직선-원호로 잇는 가장 짧은 조각(Dubins 경로 중 원호-직선-원호 꼴). types: 쓸 수 있는 꼴('LSL','RSR','LSR','RSL')
+  function joinPieces(p0, p1, R, types) {
+    const th0 = (90 - p0.hdg) * RAD, th1 = (90 - p1.hdg) * RAD;
+    const dx = p1.e - p0.e, dy = p1.n - p0.n, d = Math.hypot(dx, dy) / R, ph = Math.atan2(dy, dx);
+    const al = mod2pi(th0 - ph), be = mod2pi(th1 - ph);
+    const sa = Math.sin(al), sb = Math.sin(be), ca = Math.cos(al), cb = Math.cos(be), cab = Math.cos(al - be);
+    const calc = {
+      LSL() { const q = 2 + d * d - 2 * cab + 2 * d * (sa - sb); if (q < 0) return null; const t = Math.atan2(cb - ca, d + sa - sb); return [mod2pi(-al + t), Math.sqrt(q), mod2pi(be - t)]; },
+      RSR() { const q = 2 + d * d - 2 * cab + 2 * d * (sb - sa); if (q < 0) return null; const t = Math.atan2(ca - cb, d - sa + sb); return [mod2pi(al - t), Math.sqrt(q), mod2pi(-be + t)]; },
+      LSR() { const q = -2 + d * d + 2 * cab + 2 * d * (sa + sb); if (q < 0) return null; const p = Math.sqrt(q), t = Math.atan2(-ca - cb, d + sa + sb) - Math.atan2(-2, p); return [mod2pi(-al + t), p, mod2pi(-be + t)]; },
+      RSL() { const q = d * d - 2 + 2 * cab - 2 * d * (sa + sb); if (q < 0) return null; const p = Math.sqrt(q), t = Math.atan2(ca + cb, d - sa - sb) - Math.atan2(2, p); return [mod2pi(al - t), p, mod2pi(be - t)]; },
+    };
+    let best = null;
+    (types || ['LSL', 'RSR', 'LSR', 'RSL']).forEach(ty => {
+      const r = calc[ty]();
+      if (!r) return;
+      const len = (r[0] + r[1] + r[2]) * R;
+      if (!best || len < best.len) best = { ty, len, turn: r[0] + r[2], pieces: [{ k: ty[0], len: r[0] * R, R }, { k: 'S', len: r[1] * R }, { k: ty[2], len: r[2] * R, R }] };
+    });
+    return best;
+  }
+
   // 가상 경로는 기준점 남쪽(육지) 위주로 배치함(북쪽 좌표를 뒤집음)
   const toLL = (e, n) => [LAT0 + n / M_LAT, LON0 + e / M_LON];
   const SHIFT = (TMS.LOCATION && TMS.LOCATION.shift) || [0, 0];
@@ -261,6 +321,92 @@
   }
   const vpName = id => { const v = VERTIPORTS.find(x => x.id === id); return v && v.name ? v.name : id; };
 
+  // ---- 공중대기 진입·이탈 경로(가상 예시) ----
+  // 표준 진입 방식을 본뜸: 기점에 들어오는 방향과 대기 경로 안쪽 직선(기점으로 들어오는 방향)의 차이로 구역을 나눔.
+  //   오른쪽 선회 대기 기준, 방향 차이 -70 ~ +110도: 직접 진입 / +110 ~ +180도: 오프셋(눈물방울) 진입 / -180 ~ -70도: 평행 진입(왼쪽 선회 대기는 좌우를 뒤집음)
+  // - 직접: 기점에서 대기 선회 방향으로 돌아 바깥 직선에 올라탐
+  // - 오프셋: 기점에서 대기 쪽으로 비스듬히 나갔다가 대기 선회 방향으로 돌아 안쪽 직선에 올라탐
+  // - 평행: 기점에서 안쪽 직선과 나란히 반대로 나갔다가 대기 쪽으로(대기 선회 반대 방향) 돌아 안쪽 직선에 다시 올라탐
+  // 진입 기동이 첫 바퀴를 대신함(진입 + (바퀴 수 - 1)바퀴). 선회 반경·속도는 대기 경로와 같음(HOLD_TURN_RADIUS_M, HOLD_SPEED_KT).
+  // 이탈: 안쪽 직선 방향으로 기점을 지난 뒤(상공 통과) 다음 구간 선에 45도 이내로(안 되면 75도 이내) 다시 올라탐. 구간이 짧으면 반경을 줄임
+  const ENTRY_LABEL = { direct: '직접 진입', offset: '오프셋 진입', parallel: '평행 진입' };
+  // 기점에 arrHdg(도) 방향으로 들어올 때의 진입 방식과 경로 조각(기점 상공 → 안쪽 직선으로 기점에 다시 옴)
+  function holdEntry(ref, arrHdg) {
+    const tw = ref.turn || 1, u = [ref.ux, ref.uy], r = [ref.uy * tw, -ref.ux * tw];
+    const hu = (Math.atan2(u[0], u[1]) / RAD + 360) % 360;
+    const at = (a, b) => ({ e: ref.e + u[0] * a + r[0] * b, n: ref.n + u[1] * a + r[1] * b }); // 기점 기준: 안쪽 직선 방향으로 a, 대기 쪽으로 b
+    const T = tw > 0 ? 'R' : 'L', O = tw > 0 ? 'L' : 'R'; // 대기 선회 방향 / 그 반대
+    const arr = { e: ref.e, n: ref.n, hdg: arrHdg };       // 기점 도착 자세(앞 구간을 곧게 와서 상공 통과)
+    const dIn = wrap180(arrHdg - hu) * tw;
+    if (dIn >= -70 && dIn <= 110) {
+      const j = joinPieces(arr, { ...at(-HL, 2 * HR), hdg: hu + 180 }, HR, [T + 'S' + T]);
+      return j && { type: 'direct', pieces: [...j.pieces, { k: T, len: Math.PI * HR, R: HR }, { k: 'S', len: HL }] };
+    }
+    if (dIn > 110) {
+      const j = joinPieces(arr, { ...at(-HL, 0), hdg: hu }, HR, [T + 'S' + T, O + 'S' + T]);
+      return j && { type: 'offset', pieces: [...j.pieces, { k: 'S', len: HL }] };
+    }
+    // 평행: 바깥 방향(안쪽 직선의 반대)으로 돌아 나란히 나감(대기 반대쪽) → 대기 쪽으로 돌아 안쪽 직선에 약 40도로 다시 올라탐
+    const g = 200, La = g + 3.2 * HR;
+    const first = { k: O, len: (180 + dIn) * RAD * HR, R: HR };
+    const p1 = mkPath(arr, [first]).end;
+    const out = Math.max(100, La + ((p1.e - ref.e) * u[0] + (p1.n - ref.n) * u[1])); // 기점에서 La만큼 물러난 곳까지
+    const A = mkPath(arr, [first, { k: 'S', len: out }]).end;
+    const j2 = joinPieces(A, { ...at(-g, 0), hdg: hu }, HR, [O + 'S' + T]);
+    return j2 && { type: 'parallel', pieces: [first, { k: 'S', len: out }, ...j2.pieces, { k: 'S', len: g }] };
+  }
+  function holdGeom(loop) {
+    if (loop.holdGeom !== undefined) return loop.holdGeom;
+    const n = loop.nodes;
+    const fixIdx = n.findIndex(nd => nd.proc && nd.proc.hold && nd.seg === 0);
+    const ref = fixIdx < 0 ? null : HOLDS.find(h => h.id === n[fixIdx].proc.hold);
+    if (!ref) return (loop.holdGeom = null);
+    const fix = n[fixIdx], pv = n[(fixIdx - 1 + n.length) % n.length];
+    const hu = (Math.atan2(ref.ux, ref.uy) / RAD + 360) % 360; // 안쪽 직선(기점으로 들어오는) 방향
+    const en = holdEntry(ref, pv.hdg);
+    const entry = en ? { type: en.type, label: ENTRY_LABEL[en.type], path: mkPath({ e: ref.e, n: ref.n, hdg: pv.hdg }, en.pieces) } : null;
+    // 이탈 경로
+    let exit = null;
+    const dOut = wrap180(fix.hdg - hu);
+    if (Math.abs(dOut) > 2) {
+      const from = { e: ref.e, n: ref.n, hdg: hu };
+      const jmax = fix.len - (fix.nx.turn ? fix.nx.turn.d : 0) - 30;
+      const r0 = Math.max(HOLD_V * HOLD_V / (G * Math.tan(C.TURN_BANK_DEG * RAD)), HOLD_V / (C.TURN_RATE_DPS * RAD));
+      search: for (const lim of [45, 75]) {
+        for (let R = r0; R >= 250; R *= 0.85) {
+          for (let j = 100; j <= jmax; j += 50) {
+            const jn = joinPieces(from, { e: fix.e + fix.ue * j, n: fix.n + fix.un * j, hdg: fix.hdg }, R);
+            if (jn && jn.turn <= (Math.abs(dOut) + 2 * lim) * RAD + 1e-6) { exit = { path: mkPath(from, jn.pieces), j, R }; break search; }
+          }
+        }
+      }
+    }
+    // 대기하는 회차에 더 걸리는 시간: 기점 앞 구간(d1, 호 대신 기점까지 곧게)과 뒤 구간(d2, 이탈 경로)
+    const LvX = segLen(fix, fix) + (exit ? exit.path.len - exit.j : 0);
+    // 속도가 대기 속도와 이어지게 함: 기점 앞 구간은 대기 속도까지 줄이며 들어오고, 이탈은 대기 속도에서 시작해 구간 속도로 올림
+    const durX = LvX / ((HOLD_V + fix.v1) / 2);
+    const d1 = segLen(pv, fix) / ((pv.v0 + HOLD_V) / 2) - pv.dur, d2 = durX - fix.dur;
+    return (loop.holdGeom = { ref, fix, pv, hu, entry, exit, LvX, durX, d1, d2, extra: d1 + d2, entryLen: entry ? entry.path.len : HOLD_LAP_M });
+  }
+  // 대기 시간(초): 진입 기동 + (바퀴 수 - 1)바퀴
+  const holdDur = (g, laps) => (laps ? (g.entryLen + (laps - 1) * HOLD_LAP_M) / HOLD_V : 0);
+  // 대기가 끝난 뒤 기점 구간에서 실제로 s(m) 간 곳의 위치·기수(이탈 경로 → 구간 선)
+  function fixExitPos(g, s) {
+    if (g.exit && s < g.exit.path.len) return pathAt(g.exit.path, s);
+    return segPos(g.fix, s - (g.exit ? g.exit.path.len - g.exit.j : 0), g.fix);
+  }
+  function fixExitState(g, t) {
+    const nd = g.fix, a = (nd.v1 - HOLD_V) / g.durX;
+    t = Math.max(0, Math.min(g.durX, t));
+    const f = Math.min(1, (HOLD_V * t + 0.5 * a * t * t) / g.LvX);
+    const q = fixExitPos(g, f * g.LvX);
+    return {
+      e: q.e, n: q.n,
+      alt: nd.alt + (nd.nx.alt - nd.alt) * f, gs: (HOLD_V + a * t) / KT,
+      vs: (nd.nx.alt - nd.alt) / g.durX * 60, hdg: q.hdg, nd, ground: false, f,
+    };
+  }
+
   // 절차선(표시용): 구간마다 선회 호를 넣은 기준 경로 조각을 모음. p.paths[구간] = [[위도, 경도, 고도(ft)] 점 배열, ...]
   // 같은 절차가 여러 노선에서 쓰이면 이어지는 절차에 따라 끝의 호가 달라지므로 서로 다른 조각을 모두 둠.
   // 공중대기 기점은 대기할 때 상공 통과이므로 호가 없는 조각도 함께 둠
@@ -278,12 +424,35 @@
         p.paths[nd.seg].push(pc.map(q => { const ll = toLL(q[0], q[1]); return [ll[0], ll[1], q[2]]; }));
       });
     };
-    const isFix = x => !!(x.proc && x.proc.hold && x.seg === 0 && x.turn);
-    LOOPS.forEach(loop => loop.nodes.forEach(nd => {
-      add(nd, null);
-      const fix = isFix(nd) ? nd : isFix(nd.nx) ? nd.nx : null;
-      if (fix) add(nd, fix);
-    }));
+    const push = (nd, pcs) => {
+      const p = nd.proc && byProcId[nd.proc.id];
+      if (!p || !p.paths[nd.seg]) return;
+      pcs.forEach(pc => {
+        const key = `${p.id}/${nd.seg}/${pc.map(q => q.map(Math.round).join(',')).join(';')}`;
+        if (seen[key]) return;
+        seen[key] = true;
+        p.paths[nd.seg].push(pc.map(q => { const ll = toLL(q[0], q[1]); return [ll[0], ll[1], q[2]]; }));
+      });
+    };
+    LOOPS.forEach(loop => {
+      const g = holdGeom(loop);
+      loop.nodes.forEach(nd => {
+        add(nd, null);
+        if (!g) return;
+        if (nd === g.pv) add(nd, g.fix); // 대기하는 회차: 기점까지 곧게
+        if (nd === g.fix) {
+          // 대기하는 회차: 기점에서 이탈 경로로 나와 구간 선에 올라탐
+          const b = segParts(nd, nd).b, xl = g.exit ? g.exit.path.len : 0;
+          const at = s => { const q = fixExitPos(g, s); return [q.e, q.n, nd.alt + (nd.nx.alt - nd.alt) * s / g.LvX]; };
+          const run = (a, c, k) => Array.from({ length: k + 1 }, (_, i) => at(a + (c - a) * i / k));
+          const pcs = [];
+          if (xl) pcs.push(run(0, xl, Math.max(8, Math.ceil(xl / 40))));
+          pcs.push(run(xl, g.LvX - b, 1));
+          if (b) pcs.push(run(g.LvX - b, g.LvX, 10));
+          push(nd, pcs);
+        }
+      });
+    });
   })();
 
   // 호 위의 위치. a: 선회 시작점부터 돈 각(rad, 0 ~ th)
@@ -324,11 +493,13 @@
   }
 
   // 구간 nd에 들어선 뒤 t초(지상 대기 제외)의 위치·속도. noTurn 경로점에서 호를 쓰지 않는 경우는 그만큼 길이 길고 시간도 더 걸림
-  const segDur = (nd, noTurn) => segLen(nd, noTurn) / ((nd.v0 + nd.v1) / 2);
-  function segState(nd, t, noTurn) {
+  function segDur(nd, noTurn) { return segLen(nd, noTurn) / ((nd.v0 + nd.v1) / 2); }
+  // vEnd: 구간 끝 속도를 바꿀 때(대기하는 회차에 기점으로 들어올 때 대기 속도)
+  function segState(nd, t, noTurn, vEnd) {
     const Lv = noTurn && (nd === noTurn || nd.nx === noTurn) ? segLen(nd, noTurn) : nd.L;
-    const dur = Lv / ((nd.v0 + nd.v1) / 2);
-    const a = (nd.v1 - nd.v0) / dur;
+    const v1 = vEnd == null ? nd.v1 : vEnd;
+    const dur = Lv / ((nd.v0 + v1) / 2);
+    const a = (v1 - nd.v0) / dur;
     t = Math.max(0, Math.min(dur, t));
     const f = Math.min(1, (nd.v0 * t + 0.5 * a * t * t) / Lv);
     const q = segPos(nd, f * Lv, noTurn);
@@ -404,10 +575,10 @@
     const fixNode = n[fixIdx];
     // 대기하는 회차에는 기점을 상공 통과함(호를 그리지 않고 기점까지 곧게 가서 대기 경로로 들어가고, 기점에서 곧게 나옴).
     // 그만큼 기점 앞 구간(d1초)과 뒤 구간(d2초)이 더 걸리므로, 섬 출발을 d1+d2초 더 앞당겨 착륙 시각을 그대로 둠
-    const pvNode = n[(fixIdx - 1 + n.length) % n.length];
-    const d1 = segDur(pvNode, fixNode) - pvNode.dur, d2 = segDur(fixNode, fixNode) - fixNode.dur;
+    // 대기 진입·이탈 경로는 holdGeom(노선마다 한 번)에서 정함
+    const g = holdGeom(lp);
     ac.hold = {
-      ref: HOLDS.find(h => h.id === fixNode.proc.hold), alt: fixNode.alt, fixNode, pvNode, d1, d2, extra: d1 + d2,
+      ref: g.ref, alt: fixNode.alt, fixNode, pvNode: g.pv, g, d1: g.d1, d2: g.d2, extra: g.extra,
       tauD: island.tArr + island.dwell, tauF: fixNode.t0, island, maxLaps: 0,
     };
   });
@@ -423,7 +594,7 @@
       const mine = list.find(x => x.ac === ac.id && Math.abs(x.s - s0) < 1e-6);
       const others = list.filter(x => x !== mine);
       for (let laps = 2; laps >= 0; laps--) {
-        const H = laps ? laps * HOLD_LAP_SEC + ac.hold.extra : 0;
+        const H = laps ? holdDur(ac.hold.g, laps) + ac.hold.extra : 0;
         const win = { s: ((s0 - H) % P + P) % P, d: st.toDur + H, ac: ac.id };
         if (laps === 0 || others.every(o => !clash(win, o, P))) {
           ac.hold.maxLaps = laps;
@@ -454,22 +625,25 @@
     const h = ac.hold;
     const laps = h ? holdLaps(ac, m) : 0;
     if (laps) {
-      const H = laps * HOLD_LAP_SEC;
-      // 대기하는 회차: 섬 출발을 앞당김(tA) → 기점까지 곧게 감 → 기점 상공에서 대기 시작(tH0) → 대기 끝(tH1) → 기점에서 곧게 나옴
+      const H = holdDur(h.g, laps);
+      // 대기하는 회차: 섬 출발을 앞당김(tA) → 기점까지 곧게 감 → 기점 상공에서 진입 기동·대기 시작(tH0) → 대기 끝(tH1) → 이탈 경로로 나옴
       const tA = h.tauD - H - h.extra, tH0 = h.tauF - H - h.d2, tH1 = h.tauF - h.d2;
       if (x >= tA && x < tH0) {
         const tau2 = x + H + h.extra; // 노선 시간축으로 옮긴 시각
-        const r1 = tau2 >= h.pvNode.t0 ? segState(h.pvNode, tau2 - h.pvNode.t0, h.fixNode) : routeAt(ac.loop, tau2);
+        const r1 = tau2 >= h.pvNode.t0 ? segState(h.pvNode, tau2 - h.pvNode.t0, h.fixNode, HOLD_V) : routeAt(ac.loop, tau2);
         return { ...r1, holdEdge: tH0 - x };
       }
-      if (x >= tH1 && x < h.tauF + h.fixNode.dur) return { ...segState(h.fixNode, x - tH1, h.fixNode), holdEdge: x - tH1 };
+      if (x >= tH1 && x < h.tauF + h.fixNode.dur) return { ...fixExitState(h.g, x - tH1), holdEdge: x - tH1 };
       if (x >= tH0 && x < tH1) {
-        const el = x - tH0;
-        const q = holdPos(h.ref, el * HOLD_V);
+        // 진입 기동(첫 바퀴를 대신함) → 대기 경로
+        const dist = (x - tH0) * HOLD_V, eLen = h.g.entryLen;
+        const inEntry = !!h.g.entry && dist < eLen;
+        const q = inEntry ? pathAt(h.g.entry.path, dist) : holdPos(h.ref, dist - eLen);
+        const lap = dist < eLen ? 1 : Math.min(laps, 2 + Math.floor((dist - eLen) / HOLD_LAP_M));
         const nd = h.fixNode;
         return {
           e: q.e, n: q.n, alt: h.alt, gs: C.HOLD_SPEED_KT, vs: 0, hdg: q.hdg, nd, ground: false, f: 0,
-          holding: { fix: h.ref.id, lap: Math.min(laps, Math.floor(el / HOLD_LAP_SEC) + 1), laps, until: (m * P + tH1 - ac.phase) * 1000 },
+          holding: { fix: h.ref.id, lap, laps, until: (m * P + tH1 - ac.phase) * 1000, entry: inEntry ? h.g.entry.type : null, entryLabel: inEntry ? h.g.entry.label : null },
         };
       }
     }
@@ -547,8 +721,6 @@
   //   경로점에서 꺾일 때 몇 초에 걸쳐 기울었다가 돌아옴. 오른쪽 선회가 +, ±30도로 제한
   // - 지상에서는 둘 다 0. 시각에 대한 결정적 함수이므로 여러 창이 같은 값을 냄
   const ATT_W1 = 2000, ATT_W2 = 5000;
-  const wrap180 = d => ((d + 540) % 360) - 180;
-  const clampAbs = (v, lim) => Math.max(-lim, Math.min(lim, v));
   function attitude(ac, t, k) {
     if (k.ground) return { pitch: 0, roll: 0 };
     const a1 = kin(ac, t - ATT_W1), b1 = kin(ac, t + ATT_W1), a2 = kin(ac, t - ATT_W2), b2 = kin(ac, t + ATT_W2);
@@ -682,7 +854,7 @@
     else fusion = { flag: 'ok', diff_m: 5 + 3 * Math.sin(t / 3000 + ac.phase) };
 
     let proc;
-    if (k.holding) proc = { id: k.nd.proc.id, ver: k.nd.proc.ver, kind: '공중대기', vp: k.nd.proc.vp, seg: k.nd.seg, segCount: k.nd.proc.segCount, segFrac: 0, hold: k.holding, label: `공중대기 ${k.holding.fix} (${k.holding.lap}/${k.holding.laps}바퀴)` };
+    if (k.holding) proc = { id: k.nd.proc.id, ver: k.nd.proc.ver, kind: '공중대기', vp: k.nd.proc.vp, seg: k.nd.seg, segCount: k.nd.proc.segCount, segFrac: 0, hold: k.holding, label: `공중대기 ${k.holding.fix} (${k.holding.lap}/${k.holding.laps}바퀴${k.holding.entryLabel ? ` · ${k.holding.entryLabel}` : ''})` };
     else if (k.ground) proc = { id: null, label: `${k.nd.proc.vp} 지상 대기` };
     else if (k.nd.proc) proc = { id: k.nd.proc.id, ver: k.nd.proc.ver, kind: k.nd.proc.kind, vp: k.nd.proc.vp, seg: k.nd.seg, segCount: k.nd.proc.segCount, segFrac: k.f, label: `${k.nd.proc.id} · S${k.nd.seg + 1}` };
     else proc = { id: null, label: '이동 구간(절차 외)' };
@@ -837,13 +1009,13 @@
           const lapsArr = isHub ? holdLaps(ac, m - 1) : 0;
           const lapsDep = hd && st === hd.island ? holdLaps(ac, m) : 0;
           if (tArr >= t0 && tArr <= t1) {
-            const H = lapsArr * HOLD_LAP_SEC * 1000;
+            const H = lapsArr ? holdDur(hd.g, lapsArr) * 1000 : 0;
             const fixAt = isHub ? tArr - (P - hd.tauF) * 1000 : null;
             arrivals.push({ id: `${ac.id}@A${tArr}`, ac: ac.id, virtual: ac.virtual, vp, from: st.from, proc: st.arrProc.id,
               plan: plan(tArr), tStart: tArr - st.appDur * 1000, tEvent: tArr, landMs: st.landDur * 1000,
-              hold: lapsArr ? { fix: st.arrProc.hold, laps: lapsArr, start: fixAt - H - hd.d2 * 1000, end: fixAt - hd.d2 * 1000, lapMs: HOLD_LAP_SEC * 1000 } : null });
+              hold: lapsArr ? { fix: st.arrProc.hold, laps: lapsArr, start: fixAt - H - hd.d2 * 1000, end: fixAt - hd.d2 * 1000, lapMs: HOLD_LAP_SEC * 1000, entryMs: hd.g.entryLen / HOLD_V * 1000 } : null });
           }
-          const tDepAct = tDep - (lapsDep ? lapsDep * HOLD_LAP_SEC + hd.extra : 0) * 1000;
+          const tDepAct = tDep - (lapsDep ? holdDur(hd.g, lapsDep) + hd.extra : 0) * 1000;
           if (tDepAct >= t0 && tDepAct <= t1) {
             departures.push({ id: `${ac.id}@D${tDep}`, ac: ac.id, virtual: ac.virtual, vp, to: st.to, proc: st.depProc.id,
               plan: plan(tDep), tPad: tArr, tEvent: tDepAct, tEnd: tDepAct + st.depDur * 1000, toMs: st.toDur * 1000, early: lapsDep > 0 });

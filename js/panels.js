@@ -521,7 +521,7 @@
         const fill = i === p.seg ? Math.round(p.segFrac * 100) : i < p.seg ? 100 : 0;
         return `<div class="seg-step seg-step--${cls}"><span>S${i + 1}</span><div class="seg-step__bar"><div style="width:${fill}%"></div></div></div>`;
       }).join('');
-      const hold = p.hold ? `<div class="hold-box"><b>공중대기 ${p.hold.fix}</b> ${p.hold.lap}/${p.hold.laps}바퀴 · 예상 접근 시각 <span class="mono">${kst(p.hold.until)}</span> KST (${ago(Math.max(0, p.hold.until - S.now))} 후)</div>` : '';
+      const hold = p.hold ? `<div class="hold-box"><b>공중대기 ${p.hold.fix}</b> ${p.hold.lap}/${p.hold.laps}바퀴${p.hold.entryLabel ? ` · ${p.hold.entryLabel}` : ''} · 예상 접근 시각 <span class="mono">${kst(p.hold.until)}</span> KST (${ago(Math.max(0, p.hold.until - S.now))} 후)</div>` : '';
       q('proc').innerHTML = `${hold}<div class="proc-title"><b class="mono">${p.id}</b> v${p.ver} · ${p.kind} · ${M.vpName(p.vp)} <em class="tag tag--virtual">가상 예시 절차</em></div>
         <div class="seg-steps">${segs}</div><p class="hint">현재 구간은 판정 엔진이 절차의 전환 기준으로 판별한 결과임.</p>`;
     } else q('proc').innerHTML = r && fresh ? `<p>${r.proc.label}</p>` : '<p class="muted">정보 없음</p>';
@@ -800,7 +800,9 @@
       if (now >= r.tEvent) return { k: 'past', label: '착륙' };
       if (r.hold && now >= r.hold.start && now < r.hold.end) {
         if (nodata(r.ac)) return { k: 'nodata', label: '정보 없음' };
-        const lap = Math.min(r.hold.laps, Math.floor((now - r.hold.start) / r.hold.lapMs) + 1);
+        // 진입 기동이 첫 바퀴를 대신함(진입 + 나머지 바퀴)
+        const el = now - r.hold.start, em = r.hold.entryMs == null ? r.hold.lapMs : r.hold.entryMs;
+        const lap = el < em ? 1 : Math.min(r.hold.laps, 2 + Math.floor((el - em) / r.hold.lapMs));
         return { k: 'hold', label: `공중대기 ${r.hold.fix} (${lap}/${r.hold.laps}바퀴)` };
       }
       if (now >= r.tStart) return nodata(r.ac) ? { k: 'nodata', label: '정보 없음' } : { k: 'active', label: `접근 중${segOf(r.ac, r.proc)}` };
