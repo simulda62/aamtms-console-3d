@@ -166,9 +166,11 @@
   let HOLD_AREAS = [];
   let VFR_POINTS = [];
   // 공중대기 경로(경주로형, 오른쪽 선회). 기점 F에서 접근 방향 u로 들어와 선회 → 바깥 직선 → 선회 → 안쪽 직선으로 F에 돌아옴.
-  const HR = C.HOLD_TURN_RADIUS_M, HL = C.HOLD_LEG_M;
-  const HOLD_LAP_M = 2 * Math.PI * HR + 2 * HL;
   const HOLD_V = C.HOLD_SPEED_KT * KT;
+  // 선회 반경: 경로점 선회와 같은 기준(경사각 TURN_BANK_DEG 이하, 선회율 TURN_RATE_DPS 이하)을 대기 속도에 적용
+  const HR = Math.max(HOLD_V * HOLD_V / (G * Math.tan(C.TURN_BANK_DEG * Math.PI / 180)), HOLD_V / (C.TURN_RATE_DPS * Math.PI / 180));
+  const HL = C.HOLD_LEG_M;
+  const HOLD_LAP_M = 2 * Math.PI * HR + 2 * HL;
   const HOLD_LAP_SEC = HOLD_LAP_M / HOLD_V;
   function holdPos(h, s) {
     s = ((s % HOLD_LAP_M) + HOLD_LAP_M) % HOLD_LAP_M;
@@ -331,7 +333,7 @@
   // - 직접: 기점에서 대기 선회 방향으로 돌아 바깥 직선에 올라탐
   // - 오프셋: 기점에서 대기 쪽으로 비스듬히 나갔다가 대기 선회 방향으로 돌아 안쪽 직선에 올라탐
   // - 평행: 기점에서 안쪽 직선과 나란히 반대로 나갔다가 대기 쪽으로(대기 선회 반대 방향) 돌아 안쪽 직선에 다시 올라탐
-  // 진입 기동이 첫 바퀴를 대신함(진입 + (바퀴 수 - 1)바퀴). 선회 반경·속도는 대기 경로와 같음(HOLD_TURN_RADIUS_M, HOLD_SPEED_KT).
+  // 진입 기동이 첫 바퀴를 대신함(진입 + (바퀴 수 - 1)바퀴). 선회 반경·속도는 대기 경로와 같음(대기 속도 HOLD_SPEED_KT에서 계산한 반경 HR).
   // 이탈: 안쪽 직선 방향으로 기점을 지난 뒤(상공 통과) 다음 구간 선에 45도 이내로(안 되면 75도 이내) 다시 올라탐. 구간이 짧으면 반경을 줄임
   const ENTRY_LABEL = { direct: '직접 진입', offset: '오프셋 진입', parallel: '평행 진입' };
   // 기점에 arrHdg(도) 방향으로 들어올 때의 진입 방식과 경로 조각(기점 상공 → 안쪽 직선으로 기점에 다시 옴)
@@ -351,7 +353,8 @@
       return j && { type: 'offset', pieces: [...j.pieces, { k: 'S', len: HL }] };
     }
     // 평행: 바깥 방향(안쪽 직선의 반대)으로 돌아 나란히 나감(대기 반대쪽) → 대기 쪽으로 돌아 안쪽 직선에 약 40도로 다시 올라탐
-    const g = 200, La = g + 3.2 * HR;
+    // 나가는 거리는 대기 직선 길이에 맞춤(되돌아 올라탈 수 있게 최소 거리는 둠)
+    const g = 200, La = Math.max(HL + 1.2 * HR, g + 2.4 * HR);
     const first = { k: O, len: (180 + dIn) * RAD * HR, R: HR };
     const p1 = mkPath(arr, [first]).end;
     const out = Math.max(100, La + ((p1.e - ref.e) * u[0] + (p1.n - ref.n) * u[1])); // 기점에서 La만큼 물러난 곳까지
@@ -600,13 +603,48 @@
       for (let laps = 2; laps >= 0; laps--) {
         const H = laps ? holdDur(ac.hold.g, laps) + ac.hold.extra : 0;
         const win = { s: ((s0 - H) % P + P) % P, d: st.toDur + H, ac: ac.id };
-        if (laps === 0 || others.every(o => !clash(win, o, P))) {
+        // 앞당긴 출발이 섬 도착보다 앞서지 않게 함(지상에 30초는 남김)
+        if (laps === 0 || (st.dwell - H >= 30 && others.every(o => !clash(win, o, P)))) {
           ac.hold.maxLaps = laps;
           if (mine) Object.assign(mine, win);
           break;
         }
       }
     });
+    // 공중 간격 확인: 대기하면 기점에 일찍 와서 머무르므로, 그 시각에 기점 근처를 지나거나 대기하는 다른 기체와 겹칠 수 있음.
+    // 기체마다 허용 바퀴 수(1..maxLaps)로 한 주기를 미리 돌려 보고, 다른 기체(그 기체의 허용 바퀴 수 0..maxLaps 모두)와
+    // 수직 범위(±SEP_V_FT) 안에서 수평 거리가 주의 기준(SEP_H_M × SEP_CAUTION_FACTOR, 2초 간격으로 보므로 여유 15m)보다 가까워지면
+    // 그 기체의 허용 바퀴 수를 줄임. 모든 노선의 주기가 같으므로 한 주기만 보면 됨
+    const NEAR = C.SEP_H_M * C.SEP_CAUTION_FACTOR + 15, STEP = 2;
+    const conflict = (a, la, b, lb) => {
+      const h = a.hold, H = holdDur(h.g, la);
+      const x0 = h.tauD - H - h.extra - 10, x1 = h.tauF + h.fixNode.dur + 10; // 대기 때문에 평소와 달라지는 구간(주기 안 시각)
+      for (let x = x0; x <= x1; x += STEP) {
+        const t = (x - a.phase) * 1000;
+        const ka = routeWithHold(a, t, la);
+        if (ka.ground) continue;
+        const kb = routeWithHold(b, t, lb);
+        if (kb.ground || Math.abs(kb.alt - ka.alt) >= C.SEP_V_FT) continue;
+        if (Math.hypot(kb.e - ka.e, kb.n - ka.n) < NEAR) return true;
+      }
+      return false;
+    };
+    const bad = a => {
+      for (let la = 1; la <= a.hold.maxLaps; la++) {
+        for (const b of AIRCRAFT) {
+          if (b === a) continue;
+          const mb = b.hold ? b.hold.maxLaps : 0;
+          for (let lb = 0; lb <= mb; lb++) if (conflict(a, la, b, lb)) return true;
+        }
+      }
+      return false;
+    };
+    for (let pass = 0, changed = true; changed && pass < 6; pass++) {
+      changed = false;
+      AIRCRAFT.forEach(a => {
+        while (a.hold && a.hold.maxLaps > 0 && bad(a)) { a.hold.maxLaps--; changed = true; }
+      });
+    }
   })();
   // 회차(m)별 공중대기 바퀴 수. 기체마다 10회차 묶음 안에서 2바퀴·1바퀴 횟수를 확률에 맞춰 고정하고 순서만 무작위로 섞음
   // (순수 무작위로 하면 짧은 시간대에 공중대기가 몰릴 수 있음). 결정적이라 모든 화면에서 같음.
@@ -621,13 +659,14 @@
     return rank < n2 ? 2 : rank < n2 + n1 ? 1 : 0;
   }
   // 기체 위치(공중대기 반영)
-  function routeWithHold(ac, t) {
+  // forceLaps: 회차와 상관없이 이 바퀴 수로 대기한다고 보고 계산함(대기 배정 때 공중 간격을 미리 확인하는 데 씀)
+  function routeWithHold(ac, t, forceLaps) {
     const P = ac.loop.period;
     const tau = t / 1000 + ac.phase;
     const m = Math.floor(tau / P);
     const x = tau - m * P;
     const h = ac.hold;
-    const laps = h ? holdLaps(ac, m) : 0;
+    const laps = !h ? 0 : forceLaps != null ? forceLaps : holdLaps(ac, m);
     if (laps) {
       const H = holdDur(h.g, laps);
       // 대기하는 회차: 섬 출발을 앞당김(tA) → 기점까지 곧게 감 → 기점 상공에서 진입 기동·대기 시작(tH0) → 대기 끝(tH1) → 이탈 경로로 나옴
