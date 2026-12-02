@@ -94,6 +94,7 @@
     '3차원 보기(지형·고도)': '3D view (terrain & altitude)',
     '2차원 보기(평면 지도)': '2D view (flat map)',
     '지도 보기 전환': 'Map view',
+    '지도 정보(출처)': 'Map info (sources)',
     '가상 예시 절차 · 좌표 임의값': 'Virtual example procedures · arbitrary coordinates',
     '경로별 수신 기체 비율 · A: ADS-B · T: 텔레메트리 · L: LoRa · M: MANET(링크 사용 기체 기준)': 'Share of aircraft received per path · A: ADS-B · T: Telemetry · L: LoRa · M: MANET (of aircraft using the link)',
     '판정 엔진 결과 표시 · 한계값은 절차·정책 데이터': 'engine output · limits from procedure/policy data',

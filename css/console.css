@@ -298,7 +298,6 @@ body[data-view="detail"] .asset, body[data-view="detail_events"] .asset { grid-t
 #map3d .maplibregl-canvas { outline: none; }
 #map3d .maplibregl-ctrl-attrib { background: rgba(0, 0, 0, .55); color: var(--text-2); font-size: 10px; }
 #map3d .maplibregl-ctrl-attrib a { color: var(--text-2); }
-#map3d .maplibregl-ctrl-attrib.maplibregl-compact { min-height: 20px; }
 #map3d .maplibregl-ctrl-scale { background: rgba(0, 0, 0, .6); color: var(--text); border-color: var(--text); font-size: 10px; font-weight: 600; }
 #map3d .maplibregl-ctrl-bottom-left { bottom: 44px; left: 4px; z-index: 2; }
 #map3d .maplibregl-ctrl-group { background: rgba(24, 24, 24, .94); border: 1px solid var(--line-2); border-radius: 0; box-shadow: none; }
@@ -420,6 +419,26 @@ body.map-3d .map-note--3d { top: 76px; }
   background: rgba(24, 24, 24, .9); border: 1px solid var(--line-2); padding: 6px 10px; font-size: 11px; color: var(--text-2);
 }
 .map-legend span { display: inline-flex; align-items: center; gap: 5px; }
+/* 지도 오른쪽 아래 줄: 표기 문구("Powered by …") + 지도 정보(출처) 단추. 글자 크기는 출처 표기와 같음(10px).
+   출처 표기(Leaflet·MapLibre)는 접어 두고 단추를 누르면(.attr-open) 이 줄 바로 위에 펼침 */
+.map-info {
+  position: absolute; z-index: 800; right: 0; bottom: 0; height: 18px; display: flex; align-items: center; gap: 4px;
+  padding: 0 2px 0 8px; background: rgba(0, 0, 0, .55); color: var(--text-2); font-size: 10px;
+}
+.map-credit { white-space: nowrap; }
+.map-credit b { color: var(--text); font-weight: 600; }
+.map-info__btn {
+  width: 18px; height: 18px; padding: 0; display: grid; place-items: center;
+  background: none; border: 0; color: var(--text-2); cursor: pointer;
+}
+.map-info__btn svg { width: 12px; height: 12px; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; }
+.map-info__btn:hover { color: var(--text); }
+.map-info__btn[aria-expanded="true"] { color: var(--accent); }
+.map-wrap .leaflet-control-attribution, #map3d .maplibregl-ctrl-attrib { display: none; }
+.map-wrap.attr-open .leaflet-control-attribution, .map-wrap.attr-open #map3d .maplibregl-ctrl-attrib { display: block; }
+/* 펼친 출처 표기는 왼쪽 범례(최대 62%)에 닿지 않게 폭을 제한함. 범례를 숨기는 화면 폭에서는 제한을 풂 */
+.map-wrap .leaflet-control-attribution, #map3d .maplibregl-ctrl-attrib { max-width: 36cqw; }
+.map-wrap .leaflet-bottom.leaflet-right, #map3d .maplibregl-ctrl-bottom-right { bottom: 18px; }
 .lg { display: inline-block; width: 9px; height: 9px; transform: rotate(45deg); border: 1.5px solid; }
 .lg--normal { border-color: var(--normal); } .lg--caution { border-color: var(--caution); }
 .lg--warning { border-color: var(--warning); } .lg--emergency { border-color: var(--emergency); background: var(--emergency); }
@@ -936,6 +955,7 @@ body.is-closed .closed-overlay { display: grid; place-items: center; position: f
   body[data-view="main"] .layout { grid-template-columns: 280px minmax(0, 1fr) 360px; }
   .brand__sub, .demo-flag { display: none; }
   .map-legend { display: none; }
+  .map-wrap .leaflet-control-attribution, #map3d .maplibregl-ctrl-attrib { max-width: calc(100cqw - 60px); }   /* 왼쪽 아래 나침반 자리는 비움 */
   body[data-view="ontology"] .layout { grid-template-columns: 260px minmax(0, 1fr) 340px; }
   body.assets-closed[data-view="ontology"] .layout { grid-template-columns: minmax(0, 1fr) 340px; }
   .og-meta { display: none; }

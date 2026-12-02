@@ -7,13 +7,13 @@
 <!-- 지도 라이브러리·웹 글꼴은 vendor/에 함께 둠(오프라인판). 외부 자원은 지도 타일(3차원 보기는 지형 높이 타일 포함)뿐이며, 운영 환경(망 분리)에서는 타일도 내부에 두어야 함. -->
 <link rel="stylesheet" href="vendor/fonts/fonts.css">
 <link rel="stylesheet" href="vendor/leaflet/leaflet.css">
-<link rel="stylesheet" href="css/console.css?v=a902bfa">
+<link rel="stylesheet" href="css/console.css?v=13f9dd2">
 </head>
 <body data-view="main">
 
 <!-- 상단 표시줄 -->
 <header class="topbar">
-  <div class="brand"><img class="brand__logo" src="img/logo_ab.svg?v=a902bfa" alt="로고"><span class="brand__name">AAM TMS</span><span class="brand__sub">내부 관제</span></div>
+  <div class="brand"><img class="brand__logo" src="img/logo_ab.svg?v=13f9dd2" alt="로고"><span class="brand__name">AAM TMS</span><span class="brand__sub">내부 관제</span></div>
   <nav class="tabs" id="tabs"></nav>
   <div class="top-right">
     <span class="screen-pos" id="screen-pos" hidden></span>
@@ -177,6 +177,13 @@
         <span class="ctl-only"><i class="lg lg--external"></i>판정 없음(외부 항적)</span>
         <span class="ctl-only"><i class="lg lg--replay"></i>재생 항적(실시간 아님)</span>
         <span class="ctl-only"><i class="lg lg--nodata"></i>정보 없음(위치 숨김)</span>
+      </div>
+      <!-- 지도 오른쪽 아래: 표기 문구 + 지도 정보(출처) 단추. 출처 표기는 접어 두고 단추를 누르면 그 위에 펼침 -->
+      <div class="map-info">
+        <span class="map-credit">Powered by <b>SG Defence.</b></span>
+        <button type="button" class="map-info__btn" id="btn-attr" aria-expanded="false" title="지도 정보(출처)">
+          <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.3"/><path d="M8 7.3v4M8 4.6v.3"/></svg>
+        </button>
       </div>
     </div>
     <div class="map-bar">
@@ -403,15 +410,15 @@
 <div class="closed-overlay">연동 창 종료 요청을 받음. 이 창은 닫아도 됨.</div>
 
 <script src="vendor/leaflet/leaflet.js"></script>
-<script src="js/config.js?v=a902bfa"></script>
-<script src="js/i18n.js?v=a902bfa"></script>
-<script src="js/mock_source.js?v=a902bfa"></script>
-<script src="js/abfap_source.js?v=a902bfa"></script>
-<script src="js/store.js?v=a902bfa"></script>
-<script src="js/map_view.js?v=a902bfa"></script>
-<script src="js/map3d_view.js?v=a902bfa"></script>
-<script src="js/panels.js?v=a902bfa"></script>
-<script src="js/ontology.js?v=a902bfa"></script>
-<script src="js/app.js?v=a902bfa"></script>
+<script src="js/config.js?v=13f9dd2"></script>
+<script src="js/i18n.js?v=13f9dd2"></script>
+<script src="js/mock_source.js?v=13f9dd2"></script>
+<script src="js/abfap_source.js?v=13f9dd2"></script>
+<script src="js/store.js?v=13f9dd2"></script>
+<script src="js/map_view.js?v=13f9dd2"></script>
+<script src="js/map3d_view.js?v=13f9dd2"></script>
+<script src="js/panels.js?v=13f9dd2"></script>
+<script src="js/ontology.js?v=13f9dd2"></script>
+<script src="js/app.js?v=13f9dd2"></script>
 </body>
 </html>

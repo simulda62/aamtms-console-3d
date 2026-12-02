@@ -213,7 +213,7 @@
       attributionControl: false, keyboard: false,
       canvasContextAttributes: { antialias: true },
     });
-    map.addControl(new maplibregl.AttributionControl({ compact: true }), 'bottom-right');
+    map.addControl(new maplibregl.AttributionControl({ compact: false }), 'bottom-right');   // 보임·숨김은 지도 정보 단추(#btn-attr)가 정함
     map.addControl(new maplibregl.ScaleControl({ unit: 'metric', maxWidth: 110 }), 'bottom-right');
     // 나침반: 누르면 북쪽이 위로 오게 되돌림. 오른쪽 단추(또는 Ctrl)로 끌면 회전·기울이기
     map.addControl(new maplibregl.NavigationControl({ showZoom: false, visualizePitch: true }), 'bottom-left');
@@ -900,6 +900,12 @@
     // 보기 전환 단추(2D / 3D): 누른 쪽 보기로 바꿈
     segBtns = Array.from(document.querySelectorAll('#view-seg [data-mode]'));
     segBtns.forEach(b => b.addEventListener('click', () => setMode(b.dataset.mode)));
+    // 지도 정보(출처 표기) 단추: 접어 둔 출처 표기를 펼치고 접음(2차원·3차원 공통, 보임은 css .attr-open이 정함)
+    const attrBtn = document.getElementById('btn-attr');
+    if (attrBtn) attrBtn.addEventListener('click', () => {
+      const open = attrBtn.closest('.map-wrap').classList.toggle('attr-open');
+      attrBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
+    });
     const on = (id, ev, fn) => { const el = document.getElementById(id); if (el) el.addEventListener(ev, fn); };
     const in3d = fn => () => { if (mode === '3d' && ready) fn(); };
     on('zoom-in', 'click', in3d(() => { userMoved = true; map.zoomIn(); }));
