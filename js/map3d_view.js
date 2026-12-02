@@ -1,0 +1,937 @@
+// AAM TMS 관제 화면 데모 - 상황 지도 3차원 보기
+// - 2차원 보기(map_view.js, Leaflet)는 그대로 두고, 같은 자리(TMS.mapView)에서 2차원·3차원을 골라 부름(ensure/update/focus).
+// - 지형: MapLibre GL JS + 공개 지형 높이 타일(AWS Terrain Tiles, Terrarium). 그 위에 2차원과 같은 위성·도로 타일을 입힘.
+// - 기체·리본 항적·절차·원시 수신점: MapLibre 사용자 정의 층에 three.js로 그림. 외부 모형 파일은 받지 않고 코드로 만든 단순한 모양을 씀.
+// - 표시 전용: 값을 새로 만들지 않음. 기수 값이 없으면 방향 없는 표식, 피치·롤 값이 없으면 수평, 고도 값이 없으면 지면에 그림.
+// - 지형과 기체 고도는 같은 축척(VERT_EXAG)으로 그림. 고도가 지형보다 낮게 나오는 곳은 지면에 붙여 그림.
+// - 가상 데이터의 고도는 버티포트를 0ft로 둔 값이므로 "버티포트 지면 기준 높이"로 보고, 가상 버티포트 자리의 지형 높이(기준면)를
+//   더해 그림(datum). 축척은 그대로이고 기준 높이만 옮김. 표지의 고도 숫자는 받은 값 그대로임. 제어 모드(외부 항적)는 받은 고도를 그대로 씀.
+// - 라이브러리(vendor/maplibre, vendor/three)는 3차원 보기를 처음 켤 때 불러옴(2차원만 쓰는 창은 받지 않음).
+(function () {
+  const C = TMS.config, S = TMS.state, M = TMS.mock, F = TMS.fmt;
+  const view2d = TMS.mapView;
+  const CTL = !!M.control;
+  const SRC = M.SOURCES || {};
+  const NO_EXTERNAL_TILES = !!(window.TMS_BUILD && window.TMS_BUILD.noExternalTiles);
+  const FT = 0.3048;
+  const VERT_EXAG = 1;      // 수직 과장(지형·기체·절차에 똑같이 적용). 1 = 실제 비율
+  const PITCH0 = 60;        // 처음 기울기(도)
+  const SPAN = 12;          // 기체 모형 날개폭(m)
+  const AC_PX = 40;         // 넓게 볼 때 기체 날개폭이 화면에서 차지하는 크기(px). 가까이 보면 실제 크기
+  const REANCHOR_M = 30000; // 장면 기준점을 다시 잡는 거리(m)
+  const LIBS = ['vendor/maplibre/maplibre-gl.css', 'vendor/maplibre/maplibre-gl.js', 'vendor/three/three.min.js'];
+  const COLORS = { proc: '#d4d4d4', procActive: '#f5f5f5', procSeg: '#2dd4bf', hold: '#c4b5fd', trail: '#e5e5e5', adsb: '#e879f9', tlm: '#a5f3fc' };
+  const TILES = {
+    sat: { url: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', attr: 'Tiles © Esri — Sources: Esri, Maxar, Earthstar Geographics, GIS User Community' },
+    road: { url: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}', attr: 'Tiles © Esri — Sources: Esri, HERE, Garmin, USGS, NGA, EPA, USDA, NPS' },
+    // 지형 높이: AWS Terrain Tiles(Mapzen Terrarium, 키 불필요). 출처 표기 기준은 vendor/README.md 참고
+    dem: { url: 'https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png', attr: 'Terrain: Mapzen, USGS (SRTM, GMTED2010), NOAA (ETOPO1) — <a href="https://github.com/tilezen/joerd/blob/master/docs/attribution.md" target="_blank" rel="noopener">sources</a>' },
+  };
+
+  const q = new URLSearchParams(location.search);
+  const WANT_3D = q.get('map') === '3d' || q.get('view') === '3d';
+
+  let mode = '2d', switching = false, bound = false, libs = null;
+  let el2d = null, el3d = null, labelsEl = null, btn3d = null;
+  let map = null, ready = false;
+  let chosen = 'satellite', eff = 'satellite', terrainOn = false;
+  const tileErr = { img: 0, dem: 0 };
+  let userMoved = false, fitKey = '', acVer = -1;
+  let gridAt = null;
+
+  // ---------- three.js 장면 ----------
+  let T = null, renderer = null, scene = null, camera = null, root = null, staticGroup = null;
+  let GEO = null, MAT = null;
+  const ents = {};
+  const statics = [];        // 고정 표지(절차 이름·버티포트 등)
+  let anchor = null, anchorVer = 0, terrainVer = 0;
+  let mpp = 1, kAc = 1, builtMpp = 0, layoutMpp = 0;
+  let staticDirty = true, staticKey = '';
+  let mvp = null, viewW = 1, viewH = 1;
+  let renderFailed = false;
+  const ptCache = new WeakMap();
+
+  const rad = d => d * Math.PI / 180;
+  const chk = id => { const el = document.getElementById(id); return !el || el.checked; };
+  const cssColor = name => (getComputedStyle(document.documentElement).getPropertyValue(`--${name}`).trim() || '#2dd4bf');
+  const colorCache = {};
+  const colorOf = st => colorCache[st] || (colorCache[st] = cssColor(st));
+
+  // ---------- 라이브러리 불러오기(처음 켤 때 한 번) ----------
+  function loadLibs() {
+    if (libs) return libs;
+    const css = src => new Promise(res => {
+      const l = document.createElement('link');
+      l.rel = 'stylesheet'; l.href = src; l.onload = l.onerror = () => res();
+      document.head.appendChild(l);
+    });
+    const js = src => new Promise((res, rej) => {
+      const s = document.createElement('script');
+      s.src = src; s.onload = () => res(); s.onerror = () => rej(new Error(src));
+      document.head.appendChild(s);
+    });
+    libs = Promise.all(LIBS.map(u => (u.endsWith('.css') ? css(u) : js(u)))).then(() => {
+      if (typeof maplibregl === 'undefined' || typeof THREE === 'undefined') throw new Error('library');
+    });
+    libs.catch(() => { libs = null; });
+    return libs;
+  }
+
+  // ---------- 좌표 ----------
+  // 장면 좌표: 기준점(anchor)에서 동(x)·북(y)·위(z) 방향 미터. 기준점은 지도 중심이 멀어지면 다시 잡음(정밀도 유지)
+  const mercX = lon => (lon + 180) / 360;
+  const mercY = lat => (1 - Math.log(Math.tan(Math.PI / 4 + rad(lat) / 2)) / Math.PI) / 2;
+  function setAnchor(lat, lon) {
+    anchor = { lat, lon, mx: mercX(lon), my: mercY(lat), s: 1 / (40075016.686 * Math.cos(rad(lat))) };
+    anchorVer++;
+    staticDirty = true;
+  }
+  const toLocal = (lat, lon) => ({ x: (mercX(lon) - anchor.mx) / anchor.s, y: -(mercY(lat) - anchor.my) / anchor.s });
+  // 지형 높이(m, 수직 과장 포함). 지형을 쓰지 않거나(격자) 아직 받지 못한 곳은 0
+  function ground(lat, lon) {
+    if (!terrainOn) return 0;
+    const e = map.queryTerrainElevation([lon, lat]);
+    return e == null || !isFinite(e) ? 0 : e;
+  }
+  // 가상 데이터 고도의 기준면(m): 가상 버티포트 자리의 지형 높이를 거리 제곱 반비례로 섞은 값.
+  // 버티포트 위에서는 그 버티포트의 지면 높이가 되고, 버티포트 사이에서는 부드럽게 이어짐. 제어 모드·격자 배경에서는 0
+  const datumPts = [];
+  let datumVer = -1;
+  function datum(lat, lon) {
+    if (CTL || !terrainOn || !M.VERTIPORTS.length) return 0;
+    if (datumVer !== terrainVer) {
+      datumVer = terrainVer;
+      const b = map.getBounds();
+      M.VERTIPORTS.forEach((v, i) => {
+        const d = datumPts[i] || (datumPts[i] = { lat: v.ll[0], lon: v.ll[1], g: 0, known: false });
+        // 화면 밖 버티포트는 지형 타일이 없어 높이를 읽지 못할 수 있으므로, 한 번 읽은 값은 화면에 다시 들어올 때까지 그대로 씀
+        if (d.known && !b.contains([d.lon, d.lat])) return;
+        d.g = ground(d.lat, d.lon);
+        d.known = d.known || b.contains([d.lon, d.lat]);
+      });
+    }
+    const k = Math.cos(rad(lat));
+    let sw = 0, sg = 0;
+    for (let i = 0; i < datumPts.length; i++) {
+      const d = datumPts[i], dx = (lon - d.lon) * k, dy = lat - d.lat, d2 = dx * dx + dy * dy;
+      if (d2 < 1e-12) return d.g;
+      sw += 1 / d2; sg += d.g / d2;
+    }
+    return sw ? sg / sw : 0;
+  }
+  // 고도(m) → 장면 높이(m): 수직 과장을 곱하고 가상 데이터이면 기준면을 더함
+  const zOf = (altM, lat, lon) => altM * VERT_EXAG + datum(lat, lon);
+  // 항적 점의 장면 좌표·지형 높이·기준면은 한 번 계산해 두고 기준점·지형이 바뀌면 다시 계산함
+  function trailPt(p) {
+    let c = ptCache.get(p);
+    if (!c) { c = { av: -1, tv: -1, x: 0, y: 0, g: 0, d: 0 }; ptCache.set(p, c); }
+    if (c.av !== anchorVer) { const l = toLocal(p[1], p[2]); c.x = l.x; c.y = l.y; c.av = anchorVer; }
+    if (c.tv !== terrainVer) { c.g = ground(p[1], p[2]); c.d = datum(p[1], p[2]); c.tv = terrainVer; }
+    return c;
+  }
+  function metrics() {
+    const c = map.getCenter();
+    mpp = 40075016.686 * Math.cos(rad(c.lat)) / (512 * Math.pow(2, map.getZoom()));
+    kAc = Math.max(1, mpp * AC_PX / SPAN);
+  }
+  // 장면 좌표 → 화면 좌표(px). 카메라 뒤쪽이면 null
+  function project(x, y, z) {
+    if (!mvp) return null;
+    const e = mvp.elements;
+    const w = e[3] * x + e[7] * y + e[11] * z + e[15];
+    if (w <= 0) return null;
+    const cx = (e[0] * x + e[4] * y + e[8] * z + e[12]) / w;
+    const cy = (e[1] * x + e[5] * y + e[9] * z + e[13]) / w;
+    return { x: (cx + 1) / 2 * viewW, y: (1 - cy) / 2 * viewH };
+  }
+
+  // ---------- 지도(MapLibre) ----------
+  // 격자 바닥: 1km 간격 선(5km마다 굵게). 타일을 받지 못해도 바닥 기준이 보이도록 항상 맨 아래에 깔아 둠
+  function gridData(lat, lon) {
+    const R = 60, feats = [];
+    const dLat = 1000 / 111320, dLon = 1000 / (111320 * Math.cos(rad(lat)));
+    const lat0 = Math.round(lat / dLat) * dLat, lon0 = Math.round(lon / dLon) * dLon;
+    for (let i = -R; i <= R; i++) {
+      const k = i % 5 === 0 ? 5 : 1;
+      feats.push({ type: 'Feature', properties: { k }, geometry: { type: 'LineString', coordinates: [[lon0 - R * dLon, lat0 + i * dLat], [lon0 + R * dLon, lat0 + i * dLat]] } });
+      feats.push({ type: 'Feature', properties: { k }, geometry: { type: 'LineString', coordinates: [[lon0 + i * dLon, lat0 - R * dLat], [lon0 + i * dLon, lat0 + R * dLat]] } });
+    }
+    gridAt = { lat, lon };
+    return { type: 'FeatureCollection', features: feats };
+  }
+  function buildStyle(lat, lon) {
+    const sources = { grid: { type: 'geojson', data: gridData(lat, lon) } };
+    const layers = [
+      { id: 'bg', type: 'background', paint: { 'background-color': '#111111' } },
+      { id: 'grid-fine', type: 'line', source: 'grid', minzoom: 10, filter: ['==', ['get', 'k'], 1], paint: { 'line-color': '#ffffff', 'line-opacity': 0.09, 'line-width': 1 } },
+      { id: 'grid-coarse', type: 'line', source: 'grid', filter: ['==', ['get', 'k'], 5], paint: { 'line-color': '#ffffff', 'line-opacity': 0.2, 'line-width': 1 } },
+    ];
+    if (!NO_EXTERNAL_TILES) {
+      // 위성 사진은 이 지역에서 18단계까지만 그림이 있음(더 확대하면 "자료 없음" 그림이 옴). 18단계 그림을 늘려 씀
+      sources.sat = { type: 'raster', tiles: [TILES.sat.url], tileSize: 256, maxzoom: 18, attribution: TILES.sat.attr };
+      // 도로 지도는 이 지역에서 13단계까지만 그림이 있음(더 확대하면 "자료 없음" 그림이 옴). 13단계 그림을 늘려 씀
+      sources.road = { type: 'raster', tiles: [TILES.road.url], tileSize: 256, maxzoom: 13, attribution: TILES.road.attr };
+      sources.dem = { type: 'raster-dem', tiles: [TILES.dem.url], tileSize: 256, maxzoom: 14, encoding: 'terrarium', attribution: TILES.dem.attr };
+      // 2차원 보기의 색 보정(위성: 대비·채도 조금 올림, 도로: 조금 어둡게)과 같은 뜻으로 맞춤
+      layers.push({ id: 'sat', type: 'raster', source: 'sat', layout: { visibility: 'none' }, paint: { 'raster-contrast': 0.12, 'raster-saturation': 0.15, 'raster-brightness-max': 0.95, 'raster-fade-duration': 150 } });
+      layers.push({ id: 'road', type: 'raster', source: 'road', layout: { visibility: 'none' }, paint: { 'raster-brightness-max': 0.82, 'raster-saturation': -0.1, 'raster-fade-duration': 150 } });
+    }
+    return {
+      version: 8, sources, layers,
+      sky: { 'sky-color': '#0d1524', 'horizon-color': '#2a3648', 'fog-color': '#1a2230', 'sky-horizon-blend': 0.6, 'horizon-fog-blend': 0.6, 'fog-ground-blend': 0.85 },
+    };
+  }
+
+  function applyBasemap(key) {
+    chosen = key === 'dark' || key === 'grid' ? key : 'satellite';
+    eff = NO_EXTERNAL_TILES || (navigator.onLine === false && chosen !== 'grid') ? 'grid' : chosen;
+    if (!ready) return;
+    const vis = (id, on) => { if (map.getLayer(id)) map.setLayoutProperty(id, 'visibility', on ? 'visible' : 'none'); };
+    vis('sat', eff === 'satellite');
+    vis('road', eff === 'dark');
+    // 격자(망 분리 모사)는 외부 자원을 쓰지 않으므로 지형 높이도 받지 않고 평평한 바닥으로 그림
+    const wantTerrain = eff !== 'grid' && !!map.getSource('dem');
+    if (wantTerrain !== terrainOn) {
+      map.setTerrain(wantTerrain ? { source: 'dem', exaggeration: VERT_EXAG } : null);
+      terrainOn = wantTerrain;
+    }
+    tileErr.img = 0; tileErr.dem = 0;
+    terrainVer++;
+    staticDirty = true;
+    el3d.classList.toggle('map3d--grid', eff === 'grid');
+    refresh();
+  }
+
+  function init3d() {
+    const cam = view2d.cam();
+    setAnchor(cam.lat, cam.lng);
+    map = new maplibregl.Map({
+      container: el3d,
+      style: buildStyle(cam.lat, cam.lng),
+      center: [cam.lng, cam.lat], zoom: Math.max(8, cam.zoom - 1), pitch: PITCH0, bearing: 0,
+      minZoom: 8, maxZoom: 18.5, maxPitch: 80,
+      attributionControl: false, keyboard: false,
+      canvasContextAttributes: { antialias: true },
+    });
+    map.addControl(new maplibregl.AttributionControl({ compact: true }), 'bottom-right');
+    map.addControl(new maplibregl.ScaleControl({ unit: 'metric', maxWidth: 110 }), 'bottom-right');
+    // 나침반: 누르면 북쪽이 위로 오게 되돌림. 오른쪽 단추(또는 Ctrl)로 끌면 회전·기울이기
+    map.addControl(new maplibregl.NavigationControl({ showZoom: false, visualizePitch: true }), 'bottom-left');
+
+    labelsEl = document.createElement('div');
+    labelsEl.className = 'map3d-labels';
+    el3d.appendChild(labelsEl);
+
+    map.on('error', e => {
+      const sid = e && e.sourceId;
+      if (sid === 'sat' || sid === 'road') {
+        if (++tileErr.img === 4) TMS.panels.toast('지도 타일을 불러오지 못함. 외부 연결이 없으면 배경을 "격자"로 바꿀 것.');
+      } else if (sid === 'dem') {
+        if (++tileErr.dem === 4) TMS.panels.toast('지형 높이 자료를 불러오지 못함. 받지 못한 곳은 평평하게 표시함.');
+      } else if (e && e.error) console.warn('map3d:', e.error.message || e.error);
+    });
+    map.on('load', () => {
+      buildScene();
+      map.addLayer({
+        id: 'tms-3d', type: 'custom', renderingMode: '3d',
+        onAdd(m, gl) {
+          renderer = new T.WebGLRenderer({ canvas: m.getCanvas(), context: gl, antialias: true });
+          renderer.autoClear = false;
+        },
+        render(gl, args) { renderFrame(args); },
+      });
+      ready = true;
+      applyBasemap(chosen);
+      update();
+    });
+    // 지형 높이 타일이 들어오면 지면 기준 표시(그림자·기둥·절차)를 다시 맞춤
+    map.on('data', e => { if (e.dataType === 'source' && e.sourceId === 'dem' && e.tile) { terrainVer++; staticDirty = true; } });
+    map.on('zoomend', () => { terrainVer++; staticDirty = true; syncZoomClass(); refresh(); });
+    map.on('zoom', syncZoomClass);
+    map.on('dragstart', () => { if (S.follow) S.setFollow(false); userMoved = true; });
+    map.getCanvas().addEventListener('wheel', () => { userMoved = true; }, { passive: true });
+    map.on('moveend', () => {
+      const c = map.getCenter();
+      // 2차원 보기 위치도 같이 맞춰 둠(전환했을 때 같은 곳이 보이고, 기준 위치의 "지도 중심으로"도 같은 값을 씀)
+      view2d.setCam(c.lat, c.lng, map.getZoom() + 1);
+      if (gridAt && Math.hypot((c.lat - gridAt.lat) * 111, (c.lng - gridAt.lon) * 111 * Math.cos(rad(c.lat))) > 20) {
+        const src = map.getSource('grid');
+        if (src) src.setData(gridData(c.lat, c.lng));
+      }
+    });
+    map.on('mousemove', e => {
+      const c = document.getElementById('cursor-ll');
+      if (c) c.textContent = `${e.lngLat.lat.toFixed(5)}° N · ${e.lngLat.lng.toFixed(5)}° E`;
+      map.getCanvas().style.cursor = hitTest(e.point) ? 'pointer' : '';
+    });
+    map.on('click', e => { const id = hitTest(e.point); if (id) S.select(id); });
+    syncZoomClass();
+  }
+  function syncZoomClass() {
+    if (!labelsEl) return;
+    // 2차원 보기의 확대 단계 기준과 같게 맞춤(MapLibre 확대 값 = Leaflet 확대 값 - 1)
+    const z = map.getZoom() + 1;
+    labelsEl.classList.toggle('zoom-far', z < 12.5);
+    labelsEl.classList.toggle('zoom-mid', z < 14);
+  }
+  function refresh() { if (ready && mode === '3d') { layout(); map.triggerRepaint(); } }
+
+  // ---------- 장면 만들기 ----------
+  function dashTex(on, off) {
+    const n = on + off, d = new Uint8Array(n * 4);
+    for (let i = 0; i < n; i++) { d[i * 4] = d[i * 4 + 1] = d[i * 4 + 2] = 255; d[i * 4 + 3] = i < on ? 255 : 0; }
+    const t = new T.DataTexture(d, n, 1, T.RGBAFormat);
+    t.wrapS = T.RepeatWrapping; t.magFilter = t.minFilter = T.NearestFilter; t.needsUpdate = true;
+    return t;
+  }
+  function buildScene() {
+    T = THREE;
+    scene = new T.Scene();
+    camera = new T.Camera();
+    mvp = new T.Matrix4();
+    // 장면 축: 동(x)·북(y)·위(z), 단위 m. 지도 투영(남쪽이 +)과의 남북 뒤집기는 그릴 때 투영 행렬에 넣음(renderFrame)
+    root = new T.Group();
+    scene.add(root);
+    staticGroup = new T.Group();
+    root.add(staticGroup);
+    scene.add(new T.AmbientLight(0xffffff, 1.5));
+    const sun = new T.DirectionalLight(0xffffff, 2.4);
+    sun.position.set(-0.5, -0.6, 1); // 남서쪽 위에서 비춤
+    scene.add(sun);
+
+    const zUp = g => { g.rotateX(Math.PI / 2); return g; };
+    const pole = new T.CylinderGeometry(1, 1, 1, 6); pole.rotateX(Math.PI / 2); pole.translate(0, 0, 0.5);
+    GEO = {
+      // 기체(단순한 eVTOL 모양): 앞 = +y(북), 오른쪽 = +x(동), 위 = +z. 단위 m
+      fuse: new T.CapsuleGeometry(0.85, 4.2, 4, 10),
+      tail: new T.CylinderGeometry(0.7, 0.2, 3.2, 8),
+      cockpit: new T.SphereGeometry(0.62, 10, 8),
+      wing: new T.BoxGeometry(SPAN, 1.25, 0.16),
+      boom: new T.BoxGeometry(0.28, 5.6, 0.28),
+      rotor: zUp(new T.CylinderGeometry(1.3, 1.3, 0.05, 20)),
+      fin: new T.BoxGeometry(0.14, 1.2, 1.3),
+      stab: new T.BoxGeometry(3.4, 0.75, 0.12),
+      prop: new T.CylinderGeometry(0.95, 0.95, 0.05, 16),
+      octa: new T.OctahedronGeometry(3.4),
+      pole,
+      disc: new T.CircleGeometry(1, 28),
+      ring: new T.RingGeometry(0.8, 1, 32),
+      box: new T.BoxGeometry(1, 1, 1),
+      torus: new T.TorusGeometry(1, 0.24, 6, 20),
+      sphere: new T.SphereGeometry(1, 10, 8),
+    };
+    MAT = {
+      dark: new T.MeshLambertMaterial({ color: 0x0c1a20 }),
+      shadow: new T.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.42, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }),
+      ribbon: new T.MeshBasicMaterial({ vertexColors: true, transparent: true, side: T.DoubleSide, depthWrite: false }),
+      adsb: new T.MeshBasicMaterial({ color: COLORS.adsb, transparent: true, opacity: 0.9 }),
+      tlm: new T.MeshBasicMaterial({ color: COLORS.tlm, transparent: true, opacity: 0.95 }),
+      strip: (color, opacity, tex) => new T.MeshBasicMaterial({ color, transparent: true, opacity, side: T.DoubleSide, depthWrite: false, map: tex || null, alphaTest: tex ? 0.4 : 0 }),
+      dash56: dashTex(5, 6), dash54: dashTex(5, 4), dash44: dashTex(4, 4),
+    };
+    buildStaticLabels();
+  }
+
+  function buildModel(body, rotor) {
+    const g = new T.Group();
+    const add = (geo, mat, x, y, z) => { const m = new T.Mesh(geo, mat); m.position.set(x, y, z); g.add(m); return m; };
+    add(GEO.fuse, body, 0, 0.6, 0);
+    add(GEO.tail, body, 0, -3.4, 0.1);
+    add(GEO.cockpit, MAT.dark, 0, 2.3, 0.42).scale.set(1, 1.5, 0.7);
+    add(GEO.wing, body, 0, 0.6, 0.8);
+    add(GEO.boom, body, -3.3, 0.6, 0.72);
+    add(GEO.boom, body, 3.3, 0.6, 0.72);
+    add(GEO.fin, body, 0, -4.3, 0.75);
+    add(GEO.stab, body, 0, -4.45, 1.42);
+    const rotors = [[-3.3, 3.1], [-3.3, -1.9], [3.3, 3.1], [3.3, -1.9]].map(([x, y]) => add(GEO.rotor, rotor, x, y, 0.98));
+    rotors.push(add(GEO.prop, rotor, 0, -5.02, 0.1));
+    g.userData.rotors = rotors;
+    return g;
+  }
+
+  function makeEntity(ac) {
+    const e = { id: ac.id, replay: !!ac.replay, virtual: !!ac.virtual, pos: null, scr: null, box: null, shown: false };
+    e.bodyMat = new T.MeshLambertMaterial({ color: 0xffffff });
+    e.rotorMat = new T.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.32, depthWrite: false, side: T.DoubleSide });
+    e.lineMat = new T.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.8, depthWrite: false });
+    e.ringMat = new T.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.85, depthWrite: false, side: T.DoubleSide, polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -3 });
+    e.g = new T.Group();
+    e.model = buildModel(e.bodyMat, e.rotorMat);
+    e.nohdg = new T.Mesh(GEO.octa, e.bodyMat);
+    e.g.add(e.model, e.nohdg);
+    e.pole = new T.Mesh(GEO.pole, e.lineMat);
+    e.shadow = new T.Mesh(GEO.disc, MAT.shadow);
+    e.ring = new T.Mesh(GEO.ring, e.ringMat);
+    e.ribbon = new T.Mesh(new T.BufferGeometry(), MAT.ribbon);
+    e.ribbon.frustumCulled = false;
+    e.ribbonCap = 0;
+    e.adsb = new T.Mesh(GEO.box, MAT.adsb);
+    e.tlm = new T.Mesh(GEO.torus, MAT.tlm);
+    e.link = new T.Mesh(GEO.pole, MAT.adsb);
+    e.objs = [e.g, e.pole, e.shadow, e.ring, e.ribbon, e.adsb, e.tlm, e.link];
+    e.objs.forEach(o => { o.visible = false; root.add(o); });
+    e.shadow.renderOrder = 1; e.ring.renderOrder = 2; e.ribbon.renderOrder = 3; e.pole.renderOrder = 4;
+
+    const el = document.createElement('div');
+    el.className = 'mk mk3';
+    el.innerHTML = `<span class="mk3__ring"></span><div class="mk__label"><div class="mk__l1"><span class="mk__id">${F.esc(ac.id)}</span><span class="mk__st"></span></div><div class="mk__l2"></div></div>`;
+    el.style.display = 'none';
+    labelsEl.appendChild(el);
+    e.el = el; e.lab = el.querySelector('.mk__label'); e.stEl = el.querySelector('.mk__st'); e.l2El = el.querySelector('.mk__l2');
+    e.cls = ''; e.txt = ''; e.lw = 0; e.lh = 0;
+    return e;
+  }
+  function dropEntity(e) {
+    e.objs.forEach(o => root.remove(o));
+    e.ribbon.geometry.dispose();
+    [e.bodyMat, e.rotorMat, e.lineMat, e.ringMat].forEach(m => m.dispose());
+    e.el.remove();
+  }
+  // 기체 목록이 바뀌면(제어 모드 수신) 3차원 표식을 더하거나 뺌
+  function syncEntities() {
+    if (acVer === M.acVersion && Object.keys(ents).length === M.AIRCRAFT.length) return;
+    acVer = M.acVersion;
+    const ids = new Set(M.AIRCRAFT.map(a => a.id));
+    Object.keys(ents).forEach(id => { if (!ids.has(id)) { dropEntity(ents[id]); delete ents[id]; } });
+    M.AIRCRAFT.forEach(ac => {
+      const e = ents[ac.id];
+      if (e && e.replay === !!ac.replay) return;
+      if (e) dropEntity(e);
+      ents[ac.id] = makeEntity(ac);
+    });
+  }
+
+  // 띠 모양 메시: 점 배열(장면 좌표)을 따라 너비 2*hw인 띠를 만듦. period가 있으면 길이 방향 점선(무늬 반복 길이 m)
+  function stripGeometry(pts, hw, period) {
+    const n = pts.length;
+    const pos = new Float32Array(n * 6), uv = new Float32Array(n * 4), idx = [];
+    let d = 0, rx = 1, ry = 0;
+    for (let i = 0; i < n; i++) {
+      const a = pts[Math.max(0, i - 1)], b = pts[Math.min(n - 1, i + 1)], p = pts[i];
+      const tx = b.x - a.x, ty = b.y - a.y, tl = Math.hypot(tx, ty);
+      if (tl > 1e-6) { rx = ty / tl; ry = -tx / tl; }
+      if (i) d += Math.hypot(p.x - pts[i - 1].x, p.y - pts[i - 1].y, p.z - pts[i - 1].z);
+      pos.set([p.x - rx * hw, p.y - ry * hw, p.z, p.x + rx * hw, p.y + ry * hw, p.z], i * 6);
+      const u = period ? d / period : 0;
+      uv.set([u, 0, u, 1], i * 4);
+      if (i < n - 1) idx.push(i * 2, i * 2 + 1, i * 2 + 2, i * 2 + 1, i * 2 + 3, i * 2 + 2);
+    }
+    const g = new T.BufferGeometry();
+    g.setAttribute('position', new T.BufferAttribute(pos, 3));
+    g.setAttribute('uv', new T.BufferAttribute(uv, 2));
+    g.setIndex(idx);
+    return g;
+  }
+  // 경로점 사이를 잘게 나눈 3차원 선. 고도 값이 없으면 지면에, 고도가 지형보다 낮으면 지면에 붙임
+  function pathPoints(lls, alts) {
+    const out = [];
+    const lift = mpp * 1.5;
+    for (let i = 0; i < lls.length - 1; i++) {
+      const a = lls[i], b = lls[i + 1];
+      const lenM = Math.hypot((b[0] - a[0]) * 111320, (b[1] - a[1]) * 111320 * Math.cos(rad(a[0])));
+      const n = Math.max(1, Math.min(80, Math.ceil(lenM / 150)));
+      for (let k = i ? 1 : 0; k <= n; k++) {
+        const f = k / n, lat = a[0] + (b[0] - a[0]) * f, lon = a[1] + (b[1] - a[1]) * f;
+        const l = toLocal(lat, lon), g = ground(lat, lon);
+        const a0 = alts ? alts[i] : null, a1 = alts ? alts[i + 1] : null;
+        const z = a0 == null || a1 == null ? g + lift : Math.max(zOf((a0 + (a1 - a0) * f) * FT, lat, lon), g + lift);
+        out.push({ x: l.x, y: l.y, z, g, seg: i });
+      }
+    }
+    return out;
+  }
+  function addStrip(pts, widthPx, color, opacity, tex, periodPx) {
+    if (pts.length < 2) return;
+    const m = new T.Mesh(stripGeometry(pts, mpp * widthPx / 2, tex ? mpp * periodPx : 0), MAT.strip(color, opacity, tex));
+    m.renderOrder = 2;
+    m.frustumCulled = false;
+    staticGroup.add(m);
+  }
+  // 고정 표시(가상 예시 절차·공중대기 경로): 지형·확대 정도·선택 절차가 바뀌면 다시 만듦
+  function rebuildStatic(selProc) {
+    staticGroup.children.slice().forEach(m => { staticGroup.remove(m); m.geometry.dispose(); if (m.material.dispose) m.material.dispose(); });
+    staticDirty = false;
+    builtMpp = mpp;
+    staticKey = selProc ? `${selProc.id}/${selProc.seg}` : '';
+    const dotMat = new T.MeshBasicMaterial({ color: COLORS.proc, transparent: true, opacity: 0.8 });
+    const dropMat = new T.MeshBasicMaterial({ color: COLORS.proc, transparent: true, opacity: 0.28, depthWrite: false });
+    M.PROCS.forEach(p => {
+      const alts = p.pts.map(pt => (pt[2] == null ? null : pt[2]));
+      const pts = pathPoints(p.ll, alts);
+      const active = selProc && selProc.id === p.id;
+      if (!active) addStrip(pts, 2, COLORS.proc, 0.6, MAT.dash56, 11);
+      else {
+        // 선택 기체의 절차: 현재 구간은 실선 강조, 나머지는 밝은 점선(2차원 보기와 같은 뜻)
+        let run = [];
+        const flush = seg => { if (run.length > 1) { if (seg === selProc.seg) addStrip(run, 3.5, COLORS.procSeg, 1, null, 0); else addStrip(run, 2.5, COLORS.procActive, 0.9, MAT.dash54, 9); } };
+        pts.forEach((q, i) => {
+          if (i && q.seg !== pts[i - 1].seg) { flush(pts[i - 1].seg); run = [pts[i - 1]]; }
+          run.push(q);
+        });
+        if (pts.length) flush(pts[pts.length - 1].seg);
+      }
+      // 경로점: 작은 구와 지면까지의 가는 기둥(고도가 읽히도록)
+      p.ll.slice(1, -1).forEach((ll, i) => {
+        const l = toLocal(ll[0], ll[1]), g = ground(ll[0], ll[1]);
+        const a = alts[i + 1];
+        const z = a == null ? g + mpp * 1.5 : Math.max(zOf(a * FT, ll[0], ll[1]), g + mpp * 1.5);
+        const s = new T.Mesh(GEO.sphere, dotMat);
+        s.position.set(l.x, l.y, z); s.scale.setScalar(mpp * 3);
+        staticGroup.add(s);
+        if (z - g > mpp * 4) {
+          const d = new T.Mesh(GEO.pole, dropMat);
+          d.position.set(l.x, l.y, g); d.scale.set(mpp * 0.6, mpp * 0.6, z - g);
+          staticGroup.add(d);
+        }
+      });
+    });
+    // 공중대기 경로(가상): 대기 고도마다 한 층씩 그림
+    (M.HOLDS || []).forEach(h => {
+      const alts = (h.alts && h.alts.length ? h.alts : [h.alt]).filter(a => a != null);
+      (alts.length ? alts : [null]).forEach(a => {
+        addStrip(pathPoints(h.pattern, a == null ? null : h.pattern.map(() => a)), 2, COLORS.hold, 0.9, MAT.dash44, 8);
+      });
+    });
+  }
+
+  // 고정 표지(HTML): 절차 이름·공중대기 기점·보고점·버티포트. 2차원 보기와 같은 문구·모양을 씀
+  function buildStaticLabels() {
+    const add = (lat, lon, altFt, html, cls) => {
+      const el = document.createElement('div');
+      el.className = `s3 ${cls || ''}`;
+      el.innerHTML = html;
+      labelsEl.appendChild(el);
+      statics.push({ el, lat, lon, altFt, av: -1, tv: -1, x: 0, y: 0, z: 0, sx: null, sy: null });
+    };
+    M.PROCS.forEach(p => {
+      let li = 0, best = -1;
+      for (let i = 0; i < p.segCount; i++) {
+        const d = Math.hypot(p.pts[i + 1][0] - p.pts[i][0], p.pts[i + 1][1] - p.pts[i][1]);
+        if (d > best) { best = d; li = i; }
+      }
+      const a0 = p.pts[li][2], a1 = p.pts[li + 1][2];
+      add((p.ll[li][0] + p.ll[li + 1][0]) / 2, (p.ll[li][1] + p.ll[li + 1][1]) / 2, a0 == null || a1 == null ? null : (a0 + a1) / 2,
+        `<div class="proc-label${p.gate ? ' proc-label--local' : ''}">${F.esc(p.id)} <i>가상</i></div>`);
+    });
+    (M.HOLDS || []).forEach(h => {
+      const alts = (h.alts && h.alts.length ? h.alts : [h.alt]).filter(a => a != null).slice().sort((a, b) => a - b);
+      add(h.ll[0], h.ll[1], alts.length ? alts[0] : null,
+        `<div class="hold-fix s3__c14"><span class="hold-fix__mk"></span><span class="hold-fix__txt">${F.esc(h.id)} 공중대기 · ${alts.join('/')}ft</span></div>`);
+    });
+    (M.VFR_POINTS || []).forEach(p => add(p.ll[0], p.ll[1], null, `<div class="vrp s3__c14"><span class="vrp__mk"></span><span class="vrp__txt">${F.esc(p.id)}</span></div>`));
+    (M.HOLD_AREAS || []).forEach(a => add(a.ll[0], a.ll[1], null, `<div class="hold-label">${F.esc(a.id)} 공중대기 <i>가상</i></div>`));
+    M.VERTIPORTS.forEach(v => add(v.ll[0], v.ll[1], null, `<div class="vp-icon s3__c20"><div class="vp">H</div><div class="vp__label">${F.esc(v.name || v.id)} <i>가상</i></div></div>`));
+  }
+
+  // ---------- 리본 항적 ----------
+  // 60초 항적 점을 고도 포함 3차원 띠로 만듦. 롤 값이 있으면 그만큼 비틀고, 꼬리 쪽으로 갈수록 투명해짐
+  function buildRibbon(e, trail, hw, alpha) {
+    const P = [];
+    const lift = mpp * 1.5, minStep = Math.max(0.5, hw * 0.08);
+    let last = null;
+    for (let i = 0; i < trail.length; i++) {
+      const p = trail[i], c = trailPt(p);
+      const z = Math.max(p[3] == null ? c.g + lift : p[3] * FT * VERT_EXAG + c.d, c.g + lift);
+      if (last && Math.hypot(c.x - last.x, c.y - last.y, z - last.z) < minStep && i < trail.length - 1) continue;
+      last = { x: c.x, y: c.y, z, roll: p[4] == null ? 0 : rad(p[4]), t: p[0] };
+      P.push(last);
+    }
+    const n = P.length;
+    if (n < 2) { e.ribbon.visible = false; return; }
+    if (n > e.ribbonCap) {
+      const cap = Math.max(64, Math.ceil(n * 1.5));
+      const g = new T.BufferGeometry();
+      g.setAttribute('position', new T.BufferAttribute(new Float32Array(cap * 6), 3).setUsage(T.DynamicDrawUsage));
+      g.setAttribute('color', new T.BufferAttribute(new Float32Array(cap * 8), 4).setUsage(T.DynamicDrawUsage));
+      const idx = [];
+      for (let i = 0; i < cap - 1; i++) idx.push(i * 2, i * 2 + 1, i * 2 + 2, i * 2 + 1, i * 2 + 3, i * 2 + 2);
+      g.setIndex(idx);
+      e.ribbon.geometry.dispose();
+      e.ribbon.geometry = g;
+      e.ribbonCap = cap;
+    }
+    const g = e.ribbon.geometry, pos = g.attributes.position.array, col = g.attributes.color.array;
+    const tHead = P[n - 1].t, span = C.TRAIL_SEC * 1000;
+    let rx = 1, ry = 0;
+    for (let i = 0; i < n; i++) {
+      const a = P[Math.max(0, i - 1)], b = P[Math.min(n - 1, i + 1)], p = P[i];
+      const tx = b.x - a.x, ty = b.y - a.y, tl = Math.hypot(tx, ty);
+      if (tl > 1e-6) { rx = ty / tl; ry = -tx / tl; } // 진행 방향의 오른쪽(수평)
+      const cr = Math.cos(p.roll), sr = Math.sin(p.roll); // 롤 +: 오른쪽 날개가 내려감
+      const ox = rx * cr * hw, oy = ry * cr * hw, oz = -sr * hw;
+      pos.set([p.x - ox, p.y - oy, p.z - oz, p.x + ox, p.y + oy, p.z + oz], i * 6);
+      const f = Math.max(0, Math.min(1, 1 - (tHead - p.t) / span));
+      const al = alpha * Math.pow(f, 1.3);
+      col.set([0.92, 0.94, 0.95, al * 0.85, 0.92, 0.94, 0.95, al * 0.85], i * 8);
+    }
+    g.attributes.position.needsUpdate = true;
+    g.attributes.color.needsUpdate = true;
+    g.setDrawRange(0, (n - 1) * 6);
+    e.ribbon.visible = true;
+  }
+
+  // ---------- 표시 갱신 ----------
+  function hideEntity(e) {
+    e.objs.forEach(o => { o.visible = false; });
+    if (e.shown) { e.el.style.display = 'none'; e.shown = false; }
+    e.pos = null; e.scr = null; e.box = null;
+  }
+  // 기체 표지 문구(2차원 보기 map_view.js와 같은 내용)
+  function labelInfo(ac, r, st, fresh) {
+    const f = r.fused, sel = ac.id === S.selected;
+    if (CTL) {
+      const alt = f.alt_m == null ? '— m' : `${Math.round(f.alt_m)} m`;
+      const gs = f.gs_ms == null ? '— m/s' : `${f.gs_ms.toFixed(1)} m/s`;
+      return {
+        cls: `mk mk3 mk--${st} mk--src-${ac.source}${ac.replay ? ' mk--replay' : ''}${sel ? ' is-selected' : ''}`,
+        st: SRC[ac.source] ? SRC[ac.source].label : '',
+        l2: `${alt} · ${gs}${r.ext && r.ext.udp_connected === false ? ' · UDP 끊김' : ''}`,
+      };
+    }
+    const vs = f.vs_fpm;
+    const trend = vs > 200 ? '↑' : vs < -200 ? '↓' : '';
+    return {
+      cls: `mk mk3 mk--${st}${ac.virtual ? ' mk--virtual' : ''}${sel ? ' is-selected' : ''}`,
+      st: st === 'normal' ? '' : TMS.STATUS[st].label,
+      l2: fresh
+        ? `${Math.round(f.alt_ft)} ft${trend ? ` ${trend}` : ''} · ${Math.round(f.gs_kt)} kt${r.proc.hold ? ' · HOLD' : ''}`
+        : `마지막 수신 ${F.time(r.t + 9 * 3600 * 1000, true)}`,
+    };
+  }
+  const placeAt = (o, lat, lon, altFt, sc) => {
+    const l = toLocal(lat, lon), g = ground(lat, lon);
+    const z = Math.max(altFt == null ? g : zOf(altFt * FT, lat, lon), g + sc);
+    o.position.set(l.x, l.y, z);
+    return { x: l.x, y: l.y, z };
+  };
+
+  function layout() {
+    metrics();
+    layoutMpp = mpp;
+    const sel = S.selected;
+    const selRec = sel && S.recs[sel];
+    const selProc = selRec && S.isFresh(sel) && selRec.proc && selRec.proc.id ? selRec.proc : null;
+    const show = { proc: chk('lyr-proc'), trail: chk('lyr-trail'), raw: chk('lyr-raw'), virt: chk('lyr-virtual') };
+    labelsEl.classList.toggle('hide-labels', !chk('lyr-label'));
+    labelsEl.classList.toggle('hide-proc', !show.proc);
+
+    staticGroup.visible = show.proc;
+    if (show.proc && (staticDirty || staticKey !== (selProc ? `${selProc.id}/${selProc.seg}` : '') || Math.abs(mpp / builtMpp - 1) > 0.05)) rebuildStatic(selProc);
+
+    M.AIRCRAFT.forEach(ac => {
+      const e = ents[ac.id];
+      if (!e) return;
+      const r = S.recs[ac.id];
+      const st = r ? S.displayStatus(ac.id) : 'nodata';
+      const fresh = st !== 'nodata';
+      // 제어 모드: 정보 없음이면 표식·항적을 숨김(위치 숨김). 가상기체 표시를 끄면 가상기체를 숨김(2차원 보기와 같음)
+      if (!r || (CTL && !fresh) || (ac.virtual && !show.virt)) { hideEntity(e); return; }
+      const f = r.fused;
+      const l = toLocal(f.lat, f.lon), g = ground(f.lat, f.lon);
+      const altM = CTL ? f.alt_m : (f.alt_ft == null ? null : f.alt_ft * FT);
+      // 고도 값이 없으면 지면에 그림(표지에는 "—"로 표시됨). 지형보다 낮게 나오면 지면에 붙임
+      const belly = kAc * 1.0;
+      const z = Math.max(altM == null || (!CTL && f.ground) ? g : zOf(altM, f.lat, f.lon), g + belly);
+      e.pos = { x: l.x, y: l.y, z };
+
+      const color = colorOf(st);
+      const isSel = ac.id === sel;
+      const dim = !fresh ? 0.5 : ac.replay ? 0.62 : ac.virtual ? 0.55 : 1;
+      e.bodyMat.color.set(color);
+      e.bodyMat.opacity = dim;
+      e.bodyMat.transparent = dim < 1;
+      e.bodyMat.depthWrite = dim >= 1;
+      e.rotorMat.color.set(color);
+      e.rotorMat.opacity = 0.32 * dim;
+      e.lineMat.color.set(color);
+      e.lineMat.opacity = (isSel ? 1 : 0.75) * (fresh ? 1 : 0.5);
+      e.ringMat.color.set(color);
+      e.ringMat.opacity = fresh ? 0.85 : 0.4;
+
+      // 자세: 기수(시계 방향)·피치(기수 올림 +)·롤(오른쪽 날개 내림 +). 값이 없으면 수평, 기수 값이 없으면 방향 없는 표식
+      const noHdg = f.hdg == null;
+      e.g.visible = true;
+      e.model.visible = !noHdg;
+      e.nohdg.visible = noHdg;
+      e.model.userData.rotors.forEach(m => { m.visible = fresh; }); // 정보 없음: 로터 원판을 그리지 않음(현재 상태가 아님)
+      e.g.position.set(l.x, l.y, z);
+      e.g.rotation.set(rad(f.pitch || 0), rad(f.roll || 0), -rad(f.hdg || 0), 'ZXY');
+      e.g.scale.setScalar(kAc);
+
+      // 고도 기둥(기체 → 지면)과 지면 그림자
+      const h = z - g;
+      const pr = mpp * (isSel ? 1.5 : 0.9);
+      e.pole.visible = h > mpp * 2;
+      e.pole.position.set(l.x, l.y, g);
+      e.pole.scale.set(pr, pr, Math.max(h, 0.01));
+      const sr = kAc * SPAN * 0.3;
+      e.shadow.visible = e.ring.visible = true;
+      e.shadow.position.set(l.x, l.y, g + mpp * 1.2);
+      e.shadow.scale.set(sr, sr, 1);
+      e.ring.position.set(l.x, l.y, g + mpp * 1.4);
+      e.ring.scale.set(sr * 1.15, sr * 1.15, 1);
+
+      // 리본 항적
+      if (show.trail) buildRibbon(e, S.trails[ac.id] || [], kAc * SPAN * 0.42, !fresh ? 0.2 : ac.replay ? 0.4 : 0.62);
+      else e.ribbon.visible = false;
+
+      // 원시 수신점(ADS-B·텔레메트리): 선택 기체이거나 위치 불일치일 때(2차원 보기와 같은 조건)
+      const mismatch = !CTL && r.fusion && r.fusion.flag === 'mismatch';
+      if (!CTL && show.raw && fresh && r.paths && r.paths.ADSB && (isSel || mismatch)) {
+        const a = r.paths.ADSB;
+        const t = Object.keys(r.paths).filter(k => k.startsWith('TELEMETRY/')).map(k => r.paths[k]).find(p => p.state === 'ok');
+        const pa = placeAt(e.adsb, a.lat, a.lon, a.alt_ft, mpp * 4);
+        e.adsb.scale.setScalar(mpp * 7);
+        e.adsb.visible = true;
+        e.tlm.visible = !!t;
+        if (t) { placeAt(e.tlm, t.lat, t.lon, t.alt_ft, mpp * 4); e.tlm.scale.setScalar(mpp * 6); }
+        e.link.visible = mismatch;
+        if (mismatch) {
+          const d = new T.Vector3(l.x - pa.x, l.y - pa.y, z - pa.z), len = d.length();
+          e.link.position.set(pa.x, pa.y, pa.z);
+          e.link.scale.set(mpp * 0.9, mpp * 0.9, Math.max(len, 0.01));
+          if (len > 1e-6) e.link.quaternion.setFromUnitVectors(new T.Vector3(0, 0, 1), d.divideScalar(len));
+        }
+      } else { e.adsb.visible = e.tlm.visible = e.link.visible = false; }
+
+      // 표지(HTML)
+      const info = labelInfo(ac, r, st, fresh);
+      if (e.cls !== info.cls) { e.el.className = info.cls; e.cls = info.cls; e.lw = 0; }
+      const txt = `${info.st}|${info.l2}`;
+      if (e.txt !== txt) { e.stEl.textContent = info.st; e.l2El.textContent = info.l2; e.txt = txt; e.lw = 0; }
+      if (!e.shown) { e.el.style.display = ''; e.shown = true; }
+      e.sel = isSel;
+    });
+  }
+
+  // 한 장면 그리기(MapLibre가 지도를 그릴 때마다 부름)
+  function renderFrame(args) {
+    if (renderFailed || !ready) return;
+    try {
+      const c = map.getCenter();
+      if (Math.hypot((c.lat - anchor.lat) * 111320, (c.lng - anchor.lon) * 111320 * Math.cos(rad(c.lat))) > REANCHOR_M) { setAnchor(c.lat, c.lng); layout(); }
+      else {
+        // 확대 정도가 바뀌면 화면 크기 기준 요소(기체 크기·선 굵기·리본 폭)를 다시 맞춤
+        metrics();
+        if (Math.abs(mpp / layoutMpp - 1) > 0.02) layout();
+      }
+      // 지도 투영 행렬(위·경도 메르카토르 좌표 → 화면)에 장면 좌표(기준점 기준 m) 변환을 곱함. 높이 축척은 지도 중심 위도 기준
+      const sc = 1 / (40075016.686 * Math.cos(rad(c.lat)));
+      const lm = new T.Matrix4().makeTranslation(anchor.mx, anchor.my, 0).scale(new T.Vector3(anchor.s, -anchor.s, sc));
+      camera.projectionMatrix.fromArray(args.defaultProjectionData.mainMatrix).multiply(lm);
+      mvp.copy(camera.projectionMatrix);
+      const cv = map.getCanvas();
+      viewW = cv.clientWidth || 1; viewH = cv.clientHeight || 1;
+      renderer.resetState();
+      renderer.setViewport(0, 0, cv.width, cv.height);
+      renderer.render(scene, camera);
+      placeLabels();
+    } catch (err) {
+      renderFailed = true;
+      console.error('map3d render:', err);
+      TMS.panels.toast('3차원 보기를 그리지 못함. 2차원 보기로 돌아감.');
+      setTimeout(() => setMode('2d'), 0);
+    }
+  }
+
+  // 표지 위치: 기체의 화면 위치에 붙이고, 겹치면 아래로 비켜 놓음(2차원 보기와 같은 방식)
+  function placeLabels() {
+    const placed = [];
+    const items = [];
+    M.AIRCRAFT.forEach(ac => {
+      const e = ents[ac.id];
+      if (!e || !e.pos) return;
+      const p = project(e.pos.x, e.pos.y, e.pos.z);
+      const vis = !!p && p.x > -60 && p.y > -60 && p.x < viewW + 60 && p.y < viewH + 60;
+      e.scr = vis ? p : null;
+      e.box = null;
+      if (!vis) { if (e.shown) { e.el.style.display = 'none'; e.shown = false; } return; }
+      if (!e.shown) { e.el.style.display = ''; e.shown = true; }
+      e.el.style.transform = `translate(${p.x.toFixed(1)}px,${p.y.toFixed(1)}px)`;
+      if (!e.lw) { e.lw = e.lab.offsetWidth; e.lh = e.lab.offsetHeight; }
+      if (e.lw) items.push(e);
+    });
+    items.sort((a, b) => (b.sel - a.sel) || a.scr.y - b.scr.y || a.scr.x - b.scr.x).forEach(e => {
+      let dy = 0;
+      for (let k = 0; k < 10; k++) {
+        const box = { x: e.scr.x + 14, y: e.scr.y - 16 + dy, w: e.lw, h: e.lh };
+        const hit = placed.some(b => box.x < b.x + b.w + 4 && b.x < box.x + box.w + 4 && box.y < b.y + b.h + 2 && b.y < box.y + box.h + 2);
+        if (!hit) { placed.push(box); e.box = box; break; }
+        dy += e.lh + 4;
+      }
+      if (e.dy !== dy) {
+        e.dy = dy;
+        e.lab.style.top = `${dy - 16}px`;
+        e.lab.style.setProperty('--dy', `${dy}px`);
+        e.lab.classList.toggle('is-shifted', dy > 0);
+      }
+    });
+    statics.forEach(s => {
+      if (s.av !== anchorVer || s.tv !== terrainVer) {
+        const l = toLocal(s.lat, s.lon), g = ground(s.lat, s.lon);
+        s.x = l.x; s.y = l.y; s.z = s.altFt == null ? g : Math.max(zOf(s.altFt * FT, s.lat, s.lon), g);
+        s.av = anchorVer; s.tv = terrainVer;
+      }
+      const p = project(s.x, s.y, s.z);
+      const vis = !!p && p.x > -200 && p.y > -40 && p.x < viewW + 40 && p.y < viewH + 40;
+      if (!vis) { if (s.sx !== null) { s.el.style.display = 'none'; s.sx = null; } return; }
+      if (s.sx === null) s.el.style.display = '';
+      const sx = Math.round(p.x), sy = Math.round(p.y);
+      if (sx !== s.sx || sy !== s.sy) { s.el.style.transform = `translate(${sx}px,${sy}px)`; s.sx = sx; s.sy = sy; }
+    });
+  }
+  // 누른 곳의 기체 찾기: 기체 표식 근처 또는 표지 위
+  function hitTest(pt) {
+    let best = null, bd = 24, onLabel = null;
+    const labelsOn = chk('lyr-label');
+    M.AIRCRAFT.forEach(ac => {
+      const e = ents[ac.id];
+      if (!e || !e.scr) return;
+      const d = Math.hypot(pt.x - e.scr.x, pt.y - e.scr.y);
+      if (d < bd) { bd = d; best = ac.id; }
+      const b = e.box;
+      if (b && (labelsOn || e.sel) && pt.x >= b.x && pt.x <= b.x + b.w && pt.y >= b.y && pt.y <= b.y + b.h) onLabel = ac.id;
+    });
+    return best || onLabel;
+  }
+
+  // 처음 위치: 2차원 보기와 같은 범위(가상 절차·버티포트 전체, 제어 모드는 받은 항적)에 맞추고 기울기·방향을 되돌림
+  function fit3d(animate) {
+    const base = { pitch: PITCH0, bearing: 0 };
+    let pts;
+    if (CTL) {
+      pts = M.AIRCRAFT.map(a => S.recs[a.id]).filter(r => r && S.isFresh(r.id)).map(r => [r.fused.lon, r.fused.lat]);
+      if (!pts.length) { map.jumpTo({ center: [C.MAP_CENTER[1], C.MAP_CENTER[0]], zoom: C.MAP_ZOOM - 1, ...base }); return; }
+      if (pts.length === 1) { map.jumpTo({ center: pts[0], zoom: 12, ...base }); return; }
+    } else {
+      pts = [C.MAP_CENTER].concat(...M.PROCS.map(p => p.ll), M.VERTIPORTS.map(v => v.ll)).map(ll => [ll[1], ll[0]]);
+    }
+    const b = new maplibregl.LngLatBounds(pts[0], pts[0]);
+    pts.forEach(p => b.extend(p));
+    const pad = Math.round(Math.min(90, Math.min(viewW, viewH) / 7));
+    map.fitBounds(b, { padding: pad, maxZoom: 13, duration: animate ? 500 : 0, ...base });
+  }
+
+  // 기체가 화면 가운데에 오게 하는 지도 중심: 기울여 보면 높이 있는 기체는 지면 위치보다 위쪽에 보이므로,
+  // 지면 위 높이 × tan(기울기)만큼 보는 방향으로 중심을 옮김
+  function centerFor(r) {
+    const f = r.fused;
+    const g = ground(f.lat, f.lon);
+    const altM = CTL ? f.alt_m : (f.alt_ft == null ? null : f.alt_ft * FT);
+    const h = altM == null ? 0 : Math.max(0, zOf(altM, f.lat, f.lon) - g);
+    const d = h * Math.tan(rad(Math.min(map.getPitch(), 80))), b = rad(map.getBearing());
+    return [f.lon + d * Math.sin(b) / (111320 * Math.cos(rad(f.lat))), f.lat + d * Math.cos(b) / 111320];
+  }
+
+  function update() {
+    if (!ready) return;
+    syncEntities();
+    if (CTL && !userMoved) {
+      const key = M.AIRCRAFT.filter(a => S.isFresh(a.id)).map(a => a.id).sort().join(',');
+      if (key && key !== fitKey && !key.split(',').every(id => fitKey.split(',').includes(id))) fit3d(false);
+      if (key) fitKey = key;
+    }
+    const sel = S.selected, selRec = sel && S.recs[sel];
+    if (S.follow && selRec && S.isFresh(sel)) map.jumpTo({ center: centerFor(selRec) });
+    layout();
+    const fol = document.getElementById('btn-follow');
+    if (fol) fol.classList.toggle('is-on', S.follow);
+    map.triggerRepaint();
+  }
+
+  // ---------- 2차원·3차원 전환 ----------
+  function syncUrl() {
+    const p = new URLSearchParams(location.search);
+    if (mode === '3d') { if (p.get('view') !== '3d') p.set('map', '3d'); }
+    else { p.delete('map'); if (p.get('view') === '3d') p.delete('view'); }
+    const qs = p.toString();
+    try { history.replaceState(null, '', `${location.pathname}${qs ? `?${qs}` : ''}`); } catch (e) { /* 파일로 연 경우 등: 주소는 그대로 둠 */ }
+  }
+  function markMode() {
+    document.body.classList.toggle('map-3d', mode === '3d');
+    if (btn3d) { btn3d.classList.toggle('is-on', mode === '3d'); btn3d.setAttribute('aria-pressed', mode === '3d' ? 'true' : 'false'); }
+  }
+  function show2d() {
+    mode = '2d';
+    if (el3d) el3d.hidden = true;
+    el2d.hidden = false;
+    view2d.ensure(el2d);
+    if (map) { const c = map.getCenter(); view2d.setCam(c.lat, c.lng, map.getZoom() + 1); }
+    markMode();
+    syncUrl();
+    view2d.update();
+  }
+  function show3d() {
+    el3d.hidden = false;
+    el2d.hidden = true;
+    try {
+      if (!map) init3d();
+      else { const c = view2d.cam(); map.resize(); map.jumpTo({ center: [c.lng, c.lat], zoom: Math.max(8, c.zoom - 1) }); }
+    } catch (err) {
+      console.error('map3d init:', err);
+      el3d.hidden = true; el2d.hidden = false;
+      if (map && !ready) { try { map.remove(); } catch (e) { /* 만들다 만 지도 정리 실패는 무시 */ } map = null; }
+      TMS.panels.toast('3차원 보기를 열지 못함(WebGL 필요). 2차원 보기로 표시함.');
+      markMode();
+      return;
+    }
+    mode = '3d';
+    chosen = view2d.chosenBasemap ? view2d.chosenBasemap() : chosen;
+    applyBasemap(chosen);
+    markMode();
+    syncUrl();
+    update();
+  }
+  function setMode(m) {
+    if (m === mode || switching) return;
+    if (m !== '3d') { show2d(); return; }
+    switching = true;
+    if (btn3d) btn3d.classList.add('is-busy');
+    loadLibs().then(() => { switching = false; if (btn3d) btn3d.classList.remove('is-busy'); show3d(); }, () => {
+      switching = false;
+      if (btn3d) btn3d.classList.remove('is-busy');
+      TMS.panels.toast('3차원 보기 라이브러리를 불러오지 못함. 2차원 보기로 표시함.');
+    });
+  }
+  function bindSwitch() {
+    el3d = document.getElementById('map3d');
+    btn3d = document.getElementById('btn-3d');
+    if (!el3d) return;
+    if (btn3d) btn3d.addEventListener('click', () => setMode(mode === '3d' ? '2d' : '3d'));
+    const on = (id, ev, fn) => { const el = document.getElementById(id); if (el) el.addEventListener(ev, fn); };
+    const in3d = fn => () => { if (mode === '3d' && ready) fn(); };
+    on('zoom-in', 'click', in3d(() => { userMoved = true; map.zoomIn(); }));
+    on('zoom-out', 'click', in3d(() => { userMoved = true; map.zoomOut(); }));
+    on('btn-fit', 'click', in3d(() => { S.setFollow(false); userMoved = false; fit3d(true); }));
+    ['lyr-label', 'lyr-proc', 'lyr-trail', 'lyr-raw', 'lyr-virtual'].forEach(id => on(id, 'change', in3d(refresh)));
+    document.querySelectorAll('input[name="basemap"]').forEach(r => r.addEventListener('change', () => { if (map) applyBasemap(r.value); }));
+    window.addEventListener('offline', () => { if (map) applyBasemap(chosen); });
+    window.addEventListener('online', () => { if (map) applyBasemap(chosen); });
+  }
+
+  function ensure(el) {
+    const ok = view2d.ensure(el);
+    if (!ok) return false;
+    if (!bound) {
+      bound = true;
+      el2d = el;
+      bindSwitch();
+      if (WANT_3D && el3d) setMode('3d');
+    } else if (mode === '3d' && map) map.resize();
+    return true;
+  }
+  function focus(id) {
+    if (mode !== '3d' || !ready) { view2d.focus(id); return; }
+    const r = S.recs[id];
+    if (r) map.easeTo({ center: centerFor(r), duration: 400 });
+  }
+
+  TMS.mapView = {
+    ensure, focus,
+    update() { if (mode === '3d' && ready) update(); else if (mode !== '3d') view2d.update(); },
+    is3d: () => mode === '3d',
+    setMode,
+    LIBS,
+    map3d: () => map, // 확인·점검용(화면 코드에서는 쓰지 않음)
+  };
+})();

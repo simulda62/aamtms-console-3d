@@ -1,0 +1,408 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AAM TMS 관제 (데모)</title>
+<!-- 지도 라이브러리·웹 글꼴은 vendor/에 함께 둠(오프라인판). 외부 자원은 지도 타일(3차원 보기는 지형 높이 타일 포함)뿐이며, 운영 환경(망 분리)에서는 타일도 내부에 두어야 함. -->
+<link rel="stylesheet" href="vendor/fonts/fonts.css">
+<link rel="stylesheet" href="vendor/leaflet/leaflet.css">
+<link rel="stylesheet" href="css/console.css?v=0b98095">
+</head>
+<body data-view="main">
+
+<!-- 상단 표시줄 -->
+<header class="topbar">
+  <div class="brand"><img class="brand__logo" src="img/logo_ab.svg?v=0b98095" alt="로고"><span class="brand__name">AAM TMS</span><span class="brand__sub">내부 관제</span></div>
+  <nav class="tabs" id="tabs"></nav>
+  <div class="top-right">
+    <span class="screen-pos" id="screen-pos" hidden></span>
+    <button type="button" class="top-btn" id="btn-multi" title="화면 역할을 모니터별로 나누어 엶">멀티모니터</button>
+    <button type="button" class="top-btn top-btn--icon" id="btn-fullscreen" title="전체 화면">⛶</button>
+    <button type="button" class="top-btn" id="btn-demo" title="가상 상황 주입">데모 제어</button>
+    <button type="button" class="top-btn top-btn--control" id="btn-control" aria-pressed="false">제어 모드</button>
+    <div class="seg seg--sm lang-toggle" id="lang-toggle" title="표시 언어"><button type="button" data-lang="ko">KO</button><button type="button" data-lang="en">EN</button></div>
+    <span class="demo-flag" id="src-flag"><i></i>DEMO DATA</span>
+    <span class="avatar" title="관제 요원(데모)">OP</span>
+  </div>
+</header>
+
+<!-- 좌측 아이콘 막대 -->
+<nav class="rail" id="rail">
+  <button type="button" data-rail="assets" title="기체 목록 열기·닫기">
+    <svg viewBox="0 0 20 20"><path d="M5 5.5h11l-2 9H3z"/></svg>
+  </button>
+  <button type="button" data-rail="detail" title="기체·판정">
+    <svg viewBox="0 0 20 20"><path d="M4 5h2M4 10h2M4 15h2M8.5 5H16M8.5 10H16M8.5 15H16"/></svg>
+  </button>
+  <button type="button" data-rail="events" title="경보·시스템">
+    <svg viewBox="0 0 20 20"><circle cx="10" cy="10" r="6.5"/><path d="M10 6.5V10l2.5 1.8"/></svg>
+    <span class="rail-badge" id="rail-badge" hidden></span>
+  </button>
+  <button type="button" data-rail="flightplan" title="운항일정">
+    <svg viewBox="0 0 20 20"><rect x="3.5" y="4.5" width="13" height="12"/><path d="M3.5 8.5h13M7 3v3M13 3v3M6.5 11.5h2M11.5 11.5h2M6.5 14h2"/></svg>
+  </button>
+  <button type="button" data-rail="map" title="상황 지도">
+    <svg viewBox="0 0 20 20"><rect x="3.5" y="3.5" width="13" height="13"/><path d="M3.5 8l4.5-4.5M3.5 13l9.5-9.5M6.5 16.5l10-10M11.5 16.5l5-5"/></svg>
+  </button>
+  <button type="button" data-rail="ontology" title="온톨로지">
+    <svg viewBox="0 0 20 20"><rect x="2.5" y="4" width="4.5" height="3.5"/><rect x="2.5" y="12.5" width="4.5" height="3.5"/><path d="M10 7.2L13 10l-3 2.8L7 10z"/><circle cx="15.5" cy="10" r="2"/><path d="M7 5.8h1.5L10 7.2M7 14.2h1.5L10 12.8M13 10h.5"/></svg>
+  </button>
+</nav>
+
+<!-- 기본 상태 표시 (박스 구성은 이전 시안과 같음) -->
+<div class="statusline">
+  <span class="src-badge" id="src-badge" title="데이터 공급원"></span>
+  <span class="mode-badge mode--live" id="mode-badge"><i></i>실시간</span>
+  <span class="chip" id="chip-feed" title="조회 API로부터 판정 결과 수신 상태">판정 결과<b>—</b></span>
+  <span class="chip" id="chip-adsb">ADS-B 수신기<b>—</b></span>
+  <span class="chip" id="chip-lora">LoRa 수신기<b>—</b></span>
+  <span class="chip" id="chip-manet" title="텔레메트리 MANET 링크 지상 노드">MANET 노드<b>—</b></span>
+  <span class="chip" id="chip-sig" title="수신 메시지 서명 검증">서명 검증<b>—</b></span>
+  <span class="chip chip--policy" title="적용 중인 정책 버전">정책<b class="mono">POL-가상-0.3</b></span>
+  <span class="chip" id="chip-clock" title="서버 시각 동기">시각 동기<b>—</b></span>
+  <span class="chip" id="chip-backup" title="서버 정기 백업" hidden>정기 백업<b>—</b></span>
+  <span class="chip" id="chip-peers" title="연동된 화면 창 수">연동 창<b>1개</b></span>
+  <button type="button" class="btn btn--sm btn--bulk" id="btn-ack-all" hidden title="데모 전용(장시간 시연용). 운영 제품에는 없음"><span class="bulk-idle">미확인 <b id="ack-all-n">0</b>건 일괄 소거</span><span class="bulk-armed">한 번 더 누르면 소거</span></button>
+  <span class="clock"><b class="mono" id="clock-kst">--:--:--</b> KST <b class="mono" id="clock-utc">--:--:--</b> UTC</span>
+</div>
+
+<main class="layout">
+  <!-- 기체 목록 -->
+  <section class="pane pane-list" id="pane-list" aria-label="기체 목록">
+    <div class="pane-head">
+      <h2>기체 <span class="count" id="asset-count">0</span></h2>
+      <button type="button" class="icon-btn" id="assets-collapse" title="목록 닫기">‹</button>
+    </div>
+    <label class="search">
+      <svg viewBox="0 0 20 20"><circle cx="8.5" cy="8.5" r="5"/><path d="M12.5 12.5l4 4"/></svg>
+      <input type="text" id="asset-search" placeholder="기체 검색..." autocomplete="off">
+      <kbd>/</kbd>
+    </label>
+    <div class="list-tools">
+      <div class="seg seg--sm" id="list-filter">
+        <button type="button" data-f="all" class="is-on">전체</button>
+        <button type="button" data-f="real">실기체</button>
+        <button type="button" data-f="virtual">가상기체</button>
+      </div>
+    </div>
+    <div class="list-summary" id="list-summary"></div>
+    <div class="list-body" id="list-body"></div>
+    <div class="pane-foot">
+      <span class="demo-only"><i class="dot dot--live"></i>가상 데이터</span>
+      <span class="ctl-only"><i class="dot dot--live"></i>ABFAP 수신 데이터</span>
+      <span class="mono" id="foot-clock">--:--:-- UTC</span>
+    </div>
+  </section>
+
+  <!-- 상황 지도 -->
+  <section class="pane pane-map" id="pane-map" aria-label="상황 지도">
+    <div class="map-wrap">
+      <div id="map"></div>
+      <!-- 3차원 보기(MapLibre + three.js). 처음 켤 때 라이브러리를 불러옴(js/map3d_view.js) -->
+      <div id="map3d" hidden></div>
+      <div class="cop-chip">상황 지도</div>
+      <div class="map-note demo-only">가상 예시 절차 · 좌표 임의값</div>
+      <div class="map-note ctl-only">ABFAP 외부 항적 · 판정 없음</div>
+      <div class="map-note map-note--3d only-3d">3차원 보기 · 오른쪽 단추(또는 Ctrl)로 끌면 회전·기울이기 · 고도 기둥은 지면까지</div>
+      <div class="alert-strip" id="alert-strip"></div>
+
+      <div class="map-ctl">
+        <div class="ctl-top">
+          <button type="button" class="ctl-btn ctl-btn--3d" id="btn-3d" title="3차원 보기 켜기·끄기" aria-pressed="false">3D</button>
+          <button type="button" class="ctl-btn ctl-btn--text" id="btn-assets" title="기체 목록">
+            <svg viewBox="0 0 20 20"><path d="M5 5.5h11l-2 9H3z"/></svg>기체
+          </button>
+        </div>
+        <div class="ctl-row">
+          <div class="layer-panel" id="layer-panel">
+            <h4>배경</h4>
+            <label><input type="radio" name="basemap" value="satellite"> 위성</label>
+            <label><input type="radio" name="basemap" value="dark"> 도로</label>
+            <label><input type="radio" name="basemap" value="grid"> 격자(망 분리 모사)</label>
+            <h4>표시</h4>
+            <label><input type="checkbox" id="lyr-label" checked> 기체 라벨</label>
+            <label><input type="checkbox" id="lyr-proc" checked> 절차</label>
+            <label><input type="checkbox" id="lyr-trail" checked> 항적(60초)</label>
+            <label><input type="checkbox" id="lyr-raw" checked> 원시 수신점</label>
+            <label><input type="checkbox" id="lyr-virtual" checked> 가상기체</label>
+            <button type="button" class="btn btn--sm btn--block" id="btn-fit">처음 위치</button>
+            <h4>기준 위치</h4>
+            <select id="loc-preset" aria-label="기준 위치"></select>
+            <div class="loc-inputs">
+              <input type="text" id="loc-lat" inputmode="decimal" placeholder="위도" aria-label="위도">
+              <input type="text" id="loc-lon" inputmode="decimal" placeholder="경도" aria-label="경도">
+            </div>
+            <div class="loc-btns">
+              <button type="button" class="btn btn--sm" id="loc-here">지도 중심으로</button>
+              <button type="button" class="btn btn--sm btn--primary" id="loc-apply">적용</button>
+            </div>
+            <p class="loc-msg" id="loc-msg" hidden></p>
+            <div class="layer-foot">
+              <button type="button" class="btn btn--sm btn--block" id="layer-close">닫기</button>
+              <p class="layer-hint">오른쪽 배경·표시 버튼으로 다시 열 수 있음</p>
+            </div>
+          </div>
+          <div class="ctl-col">
+            <button type="button" class="ctl-btn" id="zoom-in" title="확대">+</button>
+            <button type="button" class="ctl-btn" id="zoom-out" title="축소">−</button>
+            <button type="button" class="ctl-btn" id="btn-follow" title="선택 기체 따라가기 (F)">
+              <svg viewBox="0 0 20 20"><circle cx="10" cy="10" r="4"/><path d="M10 2v4M10 14v4M2 10h4M14 10h4"/></svg>
+            </button>
+            <button type="button" class="ctl-btn" id="btn-layers" title="배경·표시">
+              <svg viewBox="0 0 20 20"><rect x="4" y="4" width="12" height="12"/><path d="M4 9l5-5M4 14l10-10M9 16l7-7M14 16l2-2"/></svg>
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <div class="gauges" id="gauges"></div>
+      <div class="map-legend">
+        <span class="demo-only"><i class="lg lg--normal"></i>정상</span>
+        <span class="demo-only"><i class="lg lg--caution"></i>주의</span>
+        <span class="demo-only"><i class="lg lg--warning"></i>경고</span>
+        <span class="demo-only"><i class="lg lg--emergency"></i>비상</span>
+        <span class="demo-only"><i class="lg lg--nodata"></i>정보 없음</span>
+        <span class="demo-only"><i class="lg lg--virtual"></i>가상기체</span>
+        <span class="demo-only"><i class="lg lg--adsb"></i>ADS-B</span>
+        <span class="demo-only"><i class="lg lg--tlm"></i>텔레메트리</span>
+        <span class="ctl-only"><i class="lg lg--external"></i>판정 없음(외부 항적)</span>
+        <span class="ctl-only"><i class="lg lg--replay"></i>재생 항적(실시간 아님)</span>
+        <span class="ctl-only"><i class="lg lg--nodata"></i>정보 없음(위치 숨김)</span>
+      </div>
+    </div>
+    <div class="map-bar">
+      <span class="mono" id="cursor-ll">—</span>
+      <span class="map-bar__right" id="conn-state">—</span>
+    </div>
+  </section>
+
+  <!-- 기체 상세 -->
+  <section class="pane pane-detail" id="pane-detail" aria-label="기체 상세">
+    <div class="detail" id="detail"></div>
+  </section>
+
+  <!-- 경보·이벤트 -->
+  <section class="pane pane-events" id="pane-events" aria-label="경보·이벤트">
+    <div class="pane-head">
+      <h2>경보·이벤트 <span class="count count--alert" id="events-unacked">0</span><small>미확인</small></h2>
+      <div class="seg seg--sm" id="events-filter">
+        <button type="button" data-f="all" class="is-on">전체</button>
+        <button type="button" data-f="unacked">미확인</button>
+        <button type="button" data-f="selected">선택 기체</button>
+      </div>
+    </div>
+    <div class="events-body" id="events-body"></div>
+  </section>
+
+  <!-- 버티포트 운항일정 -->
+  <section class="pane pane-sched-head" aria-label="버티포트 운항일정">
+    <div class="sched-head">
+      <div class="sched-title">
+        <div class="eyebrow">가상 운항일정</div>
+        <h2>버티포트 운항일정</h2>
+      </div>
+      <div class="seg" id="sched-vp"></div>
+      <dl class="sched-sum" id="sched-sum"></dl>
+    </div>
+  </section>
+  <section class="pane pane-dep" aria-label="출항">
+    <div class="pane-head"><h2>출항 <span class="count" id="dep-count">0</span></h2><small class="sched-note">이륙 기준 · 최근 20분 ~ 이후 60분</small></div>
+    <div class="sched-body" id="dep-body"></div>
+  </section>
+  <section class="pane pane-arr" aria-label="입항">
+    <div class="pane-head"><h2>입항 <span class="count" id="arr-count">0</span></h2><small class="sched-note">착륙 기준 · 최근 20분 ~ 이후 60분</small></div>
+    <div class="sched-body" id="arr-body"></div>
+  </section>
+
+  <!-- 시스템·버전 -->
+  <section class="pane pane-system" id="pane-system" aria-label="시스템 상태">
+    <div class="pane-head"><h2>시스템·버전</h2></div>
+    <div class="system-body" id="system"></div>
+  </section>
+
+  <!-- 온톨로지(데이터 계보, 가상 정의) -->
+  <section class="pane pane-o pane-ohead" aria-label="온톨로지">
+    <div class="og-head">
+      <div class="sched-title">
+        <div class="eyebrow">가상 온톨로지 · 의미 작업 공간</div>
+        <h2>비행 온톨로지</h2>
+      </div>
+      <nav class="og-tabs" id="og-views">
+        <button type="button" data-v="graph" class="is-on">관계 그래프<span class="count" id="og-n-graph">0</span></button>
+        <button type="button" data-v="objects">온톨로지 객체<span class="count" id="og-n-objects">0</span></button>
+        <button type="button" data-v="data">데이터 원천<span class="count" id="og-n-data">0</span></button>
+      </nav>
+      <div class="og-head__right">
+        <span class="og-meta"><i class="dot dot--live"></i><span id="og-meta-save">데모 편집 · 저장 안 함</span></span>
+        <span class="og-meta" id="og-meta-rels">0개 관계</span>
+        <button type="button" class="btn" id="og-export" title="가상 정의를 JSON 파일로 내보냄">↗ JSON 내보내기</button>
+        <button type="button" class="btn btn--primary" id="og-save">✓ 저장</button>
+      </div>
+    </div>
+  </section>
+  <section class="pane pane-o pane-oexp" aria-label="탐색기">
+    <div class="pane-head">
+      <h2>탐색기 <span class="count" id="ox-count">0</span></h2>
+      <button type="button" class="icon-btn" id="ox-collapse" title="탐색기 닫기">‹</button>
+    </div>
+    <label class="search">
+      <svg viewBox="0 0 20 20"><circle cx="8.5" cy="8.5" r="5"/><path d="M12.5 12.5l4 4"/></svg>
+      <input type="text" id="ox-search" placeholder="노드 검색..." autocomplete="off">
+      <kbd>/</kbd>
+    </label>
+    <div class="ox-subhead"><span>노드 유형</span></div>
+    <div class="list-body" id="ox-body"></div>
+    <div class="pane-foot">
+      <span><i class="dot dot--live"></i>가상 정의</span>
+      <span class="mono">canonical.v0</span>
+    </div>
+  </section>
+  <section class="pane pane-o pane-ograph" aria-label="관계 그래프" data-ov="graph">
+    <div class="og-toolbar">
+      <div class="seg seg--sm og-icoseg" id="og-tools">
+        <button type="button" data-tool="select" class="is-on" title="선택·노드 이동"><svg viewBox="0 0 16 16"><path d="M4 2.5l8 5.5-3.6.8 2 3.8-1.6.8-2-3.8L4 12z"/></svg></button>
+        <button type="button" data-tool="pan" title="화면 이동"><svg viewBox="0 0 16 16"><path d="M8 2v12M2 8h12M8 2L6.3 3.7M8 2l1.7 1.7M8 14l-1.7-1.7M8 14l1.7-1.7M2 8l1.7-1.7M2 8l1.7 1.7M14 8l-1.7-1.7M14 8l-1.7 1.7"/></svg></button>
+      </div>
+      <button type="button" class="top-btn" disabled title="되돌리기">↶</button>
+      <button type="button" class="top-btn" disabled title="다시 하기">↷</button>
+      <span class="og-sep"></span>
+      <button type="button" class="top-btn" data-noedit>⟶ 연결</button>
+      <button type="button" class="top-btn" id="og-auto">▦ 자동 배치</button>
+      <span class="og-grow"></span>
+      <button type="button" class="top-btn" id="og-validate">◇ 검증</button>
+      <button type="button" class="btn btn--sm" data-noedit>+ 변환 규칙</button>
+      <button type="button" class="btn btn--sm" id="og-focus-param" title="공통 파라미터만 강조">◇ 공통 파라미터</button>
+      <button type="button" class="btn btn--sm" data-noedit>+ 노드</button>
+    </div>
+    <div class="og-filters">
+      <label>도메인 <select id="og-domain" aria-label="도메인"></select></label>
+      <label>원천 <select id="og-source" aria-label="원천"></select></label>
+      <div class="seg seg--sm" id="og-lineage">
+        <button type="button" data-l="selected">선택 계보</button>
+        <button type="button" data-l="full" class="is-on">전체 계보</button>
+      </div>
+      <span class="og-count mono" id="og-count">—</span>
+    </div>
+    <div class="og-canvas" id="og-canvas">
+      <div class="og-world" id="og-world">
+        <svg class="og-edges" id="og-edges"></svg>
+        <div id="og-cols"></div>
+        <div id="og-groups"></div>
+        <div id="og-nodes"></div>
+      </div>
+      <div class="cop-chip og-ui">관계 그래프<span id="og-chip-mode">전체 계보</span></div>
+      <div class="og-zoom og-ui">
+        <div class="ctl-col">
+          <button type="button" class="ctl-btn" id="og-zin" title="확대">+</button>
+          <button type="button" class="ctl-btn" id="og-zout" title="축소">−</button>
+          <button type="button" class="ctl-btn" id="og-fit" title="전체 보기">
+            <svg viewBox="0 0 20 20"><path d="M3.5 7.5v-4h4M12.5 3.5h4v4M16.5 12.5v4h-4M7.5 16.5h-4v-4"/></svg>
+          </button>
+        </div>
+        <span class="og-zoom__pct mono" id="og-zoom-pct">100%</span>
+      </div>
+      <div class="og-overview og-ui" id="og-overview" title="개요 · 눌러서 이동"><span>개요</span><svg viewBox="0 0 168 96"></svg></div>
+      <div class="map-legend og-ui">
+        <span><i class="og-lg og-lg--adsb"></i>ADS-B</span>
+        <span><i class="og-lg og-lg--tlm"></i>텔레메트리</span>
+        <span><i class="og-lg og-lg--virtual"></i>가상기체 주입</span>
+        <span><i class="og-lg og-lg--edge"></i>관계</span>
+        <span><i class="og-lg og-lg--lit"></i>선택 계보</span>
+      </div>
+    </div>
+    <div class="og-tablewrap" id="og-table"></div>
+    <div class="og-drawer" id="og-drawer">
+      <div class="og-drawer__head">
+        <nav class="og-tabs og-tabs--sm" id="og-dtabs">
+          <button type="button" data-dt="preview" class="is-on">데이터 미리보기</button>
+          <button type="button" data-dt="mapping">파라미터 매핑</button>
+          <button type="button" data-dt="rels">관계</button>
+          <button type="button" data-dt="valid">검증<span class="og-badge" id="og-valid-n" hidden></span></button>
+        </nav>
+        <div class="og-drawer__tools">
+          <label>기준 기체 <select id="og-ac" aria-label="기준 기체"></select></label>
+          <span class="og-mode is-live" id="og-mode">실시간</span>
+          <button type="button" class="icon-btn og-dtoggle" id="og-dtoggle" title="미리보기 접기·펴기"><i></i></button>
+        </div>
+      </div>
+      <div class="og-drawer__sub" id="og-dsub"></div>
+      <div class="og-drawer__body" id="og-dbody"></div>
+    </div>
+  </section>
+  <section class="pane pane-o pane-oprops" aria-label="노드 속성">
+    <div class="detail" id="og-props"></div>
+  </section>
+</main>
+
+<!-- 재생 막대 -->
+<footer class="timeline" id="timeline"></footer>
+
+<!-- 멀티모니터 구성 -->
+<div class="modal" id="modal-multi" hidden>
+  <div class="modal__box" role="dialog" aria-labelledby="mm-title">
+    <div class="eyebrow">화면 구성</div>
+    <h2 id="mm-title">멀티모니터</h2>
+    <p class="modal__lead">화면 역할을 모니터별로 나누어 엶. 이 창은 화면 1이 됨.</p>
+    <div id="multi-body"></div>
+    <div class="modal__foot">
+      <button type="button" class="btn mm-close-all" id="mm-close-all" hidden>연동 창 모두 닫기</button>
+      <button type="button" class="btn" id="mm-cancel">취소</button>
+      <button type="button" class="btn btn--primary" id="mm-open">창 열기</button>
+    </div>
+  </div>
+</div>
+
+<!-- 시안 제어 -->
+<aside class="demo" id="demo-panel" hidden>
+  <div class="demo__head"><span class="eyebrow">데모 제어</span><button type="button" class="icon-btn" id="demo-close" aria-label="닫기">✕</button></div>
+  <p class="hint">가상 상황 주입. 실시간에서만 동작하며 모든 연동 창에 적용됨.</p>
+  <label class="demo__row"><input type="checkbox" id="demo-feed"> 판정 결과 수신 중단</label>
+  <div class="demo__row">대상 기체 <select id="demo-ac"></select></div>
+  <div class="demo__row">
+    <button type="button" class="btn" id="demo-loss">수신 두절 10초</button>
+    <button type="button" class="btn" id="demo-sig">서명 검증 실패 10초</button>
+  </div>
+  <div class="demo__row">
+    <button type="button" class="btn" id="demo-clock-att">시각 동기 주의 90초</button>
+    <button type="button" class="btn" id="demo-clock-norep">시각 동기 보고 없음 90초</button>
+  </div>
+  <div class="demo__script">
+    <b>무작위 발생 상황 (모든 화면에서 같은 시각에 같게 발생)</b>
+    <ul>
+      <li>텔레메트리 두절 · 주의</li>
+      <li>텔레메트리 링크 하나 두절 · 주의(이중화 상실)</li>
+      <li>속도 초과 · 주의</li>
+      <li>경로 이탈 · 주의→경고</li>
+      <li>ADS-B 위치 불일치 · 경고</li>
+      <li>수신 두절 · 정보 없음</li>
+      <li>강하율 · 경고→비상 (드묾)</li>
+    </ul>
+  </div>
+  <div class="demo__row">
+    <button type="button" class="btn btn--bulk-demo" id="demo-ack-all"><span class="bulk-idle">미확인 경보 일괄 소거</span><span class="bulk-armed">한 번 더 누르면 소거</span></button>
+  </div>
+  <p class="hint">일괄 소거는 장시간 시연용 데모 기능이며 운영 제품에는 두지 않음.</p>
+  <div class="demo__script" id="demo-offline" hidden>
+    <b>오프라인 파일</b>
+    <p class="hint">압축을 풀고 index.html을 열면 인터넷 없이 작동함(지도 배경은 격자).</p>
+    <a class="btn" href="aamtms-console-3d-offline.zip" download>오프라인 파일 받기 (.zip)</a>
+  </div>
+</aside>
+
+<div class="toast" id="toast" hidden></div>
+<div class="closed-overlay">연동 창 종료 요청을 받음. 이 창은 닫아도 됨.</div>
+
+<script src="vendor/leaflet/leaflet.js"></script>
+<script src="js/config.js?v=0b98095"></script>
+<script src="js/i18n.js?v=0b98095"></script>
+<script src="js/mock_source.js?v=0b98095"></script>
+<script src="js/abfap_source.js?v=0b98095"></script>
+<script src="js/store.js?v=0b98095"></script>
+<script src="js/map_view.js?v=0b98095"></script>
+<script src="js/map3d_view.js?v=0b98095"></script>
+<script src="js/panels.js?v=0b98095"></script>
+<script src="js/ontology.js?v=0b98095"></script>
+<script src="js/app.js?v=0b98095"></script>
+</body>
+</html>
