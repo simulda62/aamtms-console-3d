@@ -885,7 +885,8 @@
     // 링크별 비율은 해당 링크를 쓰는 기체(이중·단일 구성)만 분모로 함
     const linkPct = name => {
       if (S.feedStale()) return null;
-      const users = M.AIRCRAFT.filter(a => (S.recs[a.id].telemetry_links || []).includes(name));
+      // 아직 받은 값이 없는 기체는 어느 링크를 쓰는지 알 수 없으므로 세지 않음
+      const users = M.AIRCRAFT.filter(a => ((S.recs[a.id] || {}).telemetry_links || []).includes(name));
       if (!users.length) return null;
       return Math.round(users.filter(a => S.isFresh(a.id) && (S.recs[a.id].paths[`TELEMETRY/${name}`] || {}).state === 'ok').length / users.length * 100);
     };

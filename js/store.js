@@ -242,7 +242,7 @@
         if (m.selected && !S.selected) S.selected = m.selected;
         S.overrides = m.overrides || S.overrides;
         if (m.mode !== S.mode || m.mode === 'replay') applyReplay(m.mode, m.replay, true);
-        else rebuild(quant(S.clock()));
+        else { rebuild(quant(S.clock())); S.tick(); }   // 다시 만든 뒤 바로 한 번 받아 채움(비운 채로 화면을 그리지 않게)
         S.evVersion++;
         emit();
         break;
