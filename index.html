@@ -7,13 +7,13 @@
 <!-- 지도 라이브러리·웹 글꼴은 vendor/에 함께 둠(오프라인판). 외부 자원은 지도 타일(3차원 보기는 지형 높이 타일 포함)뿐이며, 운영 환경(망 분리)에서는 타일도 내부에 두어야 함. -->
 <link rel="stylesheet" href="vendor/fonts/fonts.css">
 <link rel="stylesheet" href="vendor/leaflet/leaflet.css">
-<link rel="stylesheet" href="css/console.css?v=063cda8">
+<link rel="stylesheet" href="css/console.css?v=a902bfa">
 </head>
 <body data-view="main">
 
 <!-- 상단 표시줄 -->
 <header class="topbar">
-  <div class="brand"><img class="brand__logo" src="img/logo_ab.svg?v=063cda8" alt="로고"><span class="brand__name">AAM TMS</span><span class="brand__sub">내부 관제</span></div>
+  <div class="brand"><img class="brand__logo" src="img/logo_ab.svg?v=a902bfa" alt="로고"><span class="brand__name">AAM TMS</span><span class="brand__sub">내부 관제</span></div>
   <nav class="tabs" id="tabs"></nav>
   <div class="top-right">
     <span class="screen-pos" id="screen-pos" hidden></span>
@@ -275,13 +275,14 @@
       <button type="button" class="top-btn" disabled title="되돌리기">↶</button>
       <button type="button" class="top-btn" disabled title="다시 하기">↷</button>
       <span class="og-sep"></span>
-      <button type="button" class="top-btn" data-noedit>⟶ 연결</button>
+      <button type="button" class="top-btn" id="og-connect" title="선 잇기: 노드에서 노드로 끌어 이음(모듈 필드 → 공통 파라미터 → 영역 관측)">⟶ 연결</button>
       <button type="button" class="top-btn" id="og-auto">▦ 자동 배치</button>
       <span class="og-grow"></span>
       <button type="button" class="top-btn" id="og-validate">◇ 검증</button>
       <button type="button" class="btn btn--sm" data-noedit>+ 변환 규칙</button>
       <button type="button" class="btn btn--sm" id="og-focus-param" title="공통 파라미터만 강조">◇ 공통 파라미터</button>
-      <button type="button" class="btn btn--sm" data-noedit>+ 노드</button>
+      <button type="button" class="btn btn--sm" id="og-import" title="기능 모듈 정의 파일(JSON)을 가져와 원천과 필드 노드를 더함">↧ 모듈 가져오기</button>
+      <input type="file" id="og-import-file" accept=".json,application/json" hidden>
     </div>
     <div class="og-filters">
       <label>도메인 <select id="og-domain" aria-label="도메인"></select></label>
@@ -402,15 +403,15 @@
 <div class="closed-overlay">연동 창 종료 요청을 받음. 이 창은 닫아도 됨.</div>
 
 <script src="vendor/leaflet/leaflet.js"></script>
-<script src="js/config.js?v=063cda8"></script>
-<script src="js/i18n.js?v=063cda8"></script>
-<script src="js/mock_source.js?v=063cda8"></script>
-<script src="js/abfap_source.js?v=063cda8"></script>
-<script src="js/store.js?v=063cda8"></script>
-<script src="js/map_view.js?v=063cda8"></script>
-<script src="js/map3d_view.js?v=063cda8"></script>
-<script src="js/panels.js?v=063cda8"></script>
-<script src="js/ontology.js?v=063cda8"></script>
-<script src="js/app.js?v=063cda8"></script>
+<script src="js/config.js?v=a902bfa"></script>
+<script src="js/i18n.js?v=a902bfa"></script>
+<script src="js/mock_source.js?v=a902bfa"></script>
+<script src="js/abfap_source.js?v=a902bfa"></script>
+<script src="js/store.js?v=a902bfa"></script>
+<script src="js/map_view.js?v=a902bfa"></script>
+<script src="js/map3d_view.js?v=a902bfa"></script>
+<script src="js/panels.js?v=a902bfa"></script>
+<script src="js/ontology.js?v=a902bfa"></script>
+<script src="js/app.js?v=a902bfa"></script>
 </body>
 </html>

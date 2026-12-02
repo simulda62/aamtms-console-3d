@@ -297,16 +297,190 @@
     addNode({ id, type, name, key, sub: key, domain, desc, dtype: 'object', unit: '—' });
     parents.forEach(([from, rel, card]) => addEdge(from, id, rel, card));
   });
+  // 관계 색인(노드별 나가는·들어오는 관계). 모듈을 가져오거나 선을 이으면 다시 만듦
   const OUT = {}, IN = {};
-  EDGES.forEach(e => { (OUT[e.from] = OUT[e.from] || []).push(e); (IN[e.to] = IN[e.to] || []).push(e); });
+  function reindex() {
+    Object.keys(OUT).forEach(k => delete OUT[k]);
+    Object.keys(IN).forEach(k => delete IN[k]);
+    EDGES.forEach(e => { (OUT[e.from] = OUT[e.from] || []).push(e); (IN[e.to] = IN[e.to] || []).push(e); });
+  }
+  reindex();
 
-  // 정의 검증(가상 예시): 단위·단자가 정의되지 않은 항목
+  // 정의 검증(가상 예시): 단위·단자가 정의되지 않은 항목, 가져온 모듈에서 아직 이어지지 않은 항목
   const FINDINGS = [];
-  NODES.forEach(n => {
-    if (n.type === 'rule' && !n.srcUnit) FINDINGS.push({ lv: 'caution', id: n.id, msg: '원천 시각 기준(UTC·GPS)이 정의되지 않음. 수신 시각 비교에서 제외됨.' });
-    if (n.type === 'source' && n.sub === '입력 단자 미지정') FINDINGS.push({ lv: 'na', id: n.id, msg: '입력 단자가 정의되지 않음. 파일을 수동으로 적재함.' });
-  });
-  const warnCount = FINDINGS.filter(f => f.lv !== 'na').length;
+  let warnCount = 0;
+  function validate() {
+    FINDINGS.length = 0;
+    NODES.forEach(n => {
+      if (n.type === 'rule' && !n.srcUnit) FINDINGS.push({ lv: 'caution', id: n.id, msg: '원천 시각 기준(UTC·GPS)이 정의되지 않음. 수신 시각 비교에서 제외됨.' });
+      if (n.type === 'source' && n.sub === '입력 단자 미지정') FINDINGS.push({ lv: 'na', id: n.id, msg: '입력 단자가 정의되지 않음. 파일을 수동으로 적재함.' });
+      if (n.type === 'rule' && n.mod && !n.pkey) FINDINGS.push({ lv: 'caution', id: n.id, msg: '가져온 모듈 필드가 공통 파라미터에 이어지지 않음.' });
+      if (n.type === 'param' && n.mod && !(OUT[n.id] || []).length) FINDINGS.push({ lv: 'na', id: n.id, msg: '모듈이 가져온 공통 파라미터가 영역 관측에 이어지지 않음.' });
+    });
+    warnCount = FINDINGS.filter(f => f.lv !== 'na').length;
+  }
+  validate();
+
+  // ---------- 기능 모듈 가져오기·선 잇기 ----------
+  // 모듈 정의 파일(aamtms-ontology-module/1)을 가져오면 원천 노드와 원천 필드 노드가 생김. 필드는 처음에 어디에도 이어져 있지 않고,
+  // 사용자가 선을 이어(모듈 필드 → 공통 파라미터 → 영역 관측) 온톨로지에 넣음. 변환식(곱·더함)도 여기서 정함.
+  // 화면에 원래 있던 기본 정의는 바꾸지 않음. 모듈의 값은 이 화면에 들어오지 않음(정의만 다룸). 저장은 이 브라우저에만 함
+  const MODS = [];
+  const MOD_FORMAT = 'aamtms-ontology-module/1';
+  const MOD_KEY = 'aamtms.ontology.modules.v1';
+  const idOk = v => typeof v === 'string' && /^[A-Za-z0-9_.-]{1,48}$/.test(v);
+  const txt = (v, n = 80) => (typeof v === 'string' ? v.replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, n) : '');
+  const fin = v => (typeof v === 'number' && isFinite(v) ? v : null);
+  const convText = (k, b) => `${k === 1 ? 'value' : `value × ${k}`}${b ? ` ${b < 0 ? '−' : '+'} ${Math.abs(b)}` : ''}`;
+  const rulesOfParam = key => [...SENSORS.map(src => byId[`rule.${src}.${key}`]).filter(Boolean), ...NODES.filter(n => n.type === 'rule' && n.mod && n.pkey === key)];
+
+  // 모듈 정의 파일 확인. 맞으면 정리한 정의를, 아니면 { error }를 돌려줌
+  function checkModule(raw) {
+    if (!raw || typeof raw !== 'object' || raw.format !== MOD_FORMAT) return { error: `모듈 정의 형식이 아님(format: ${MOD_FORMAT}).` };
+    const md = raw.module || {};
+    if (!idOk(md.id) || !/^[A-Z][A-Z0-9_]{0,15}$/.test(md.id)) return { error: '모듈 식별자(module.id)는 영문 대문자·숫자·_ 16자 이내여야 함.' };
+    if (srcById[md.id]) return { error: `이미 있는 원천 식별자임: ${md.id}` };
+    const fields = (Array.isArray(raw.fields) ? raw.fields : []).filter(f => f && idOk(f.id)).slice(0, 200)
+      .map(f => ({ id: f.id, name: txt(f.name, 40) || f.id, path: txt(f.path, 80) || f.id, unit: txt(f.unit, 24) || '—', dtype: txt(f.dtype, 16) || 'float32', desc: txt(f.desc, 200) }));
+    if (!fields.length) return { error: '모듈 정의에 필드(fields)가 없음.' };
+    if (new Set(fields.map(f => f.id)).size !== fields.length) return { error: '모듈 필드 식별자가 겹침.' };
+    const params = (Array.isArray(raw.params) ? raw.params : []).filter(q => q && idOk(q.id)).slice(0, 100)
+      .map(q => ({ id: q.id, name: txt(q.name, 40) || q.id, unit: txt(q.unit, 24) || '—', dtype: txt(q.dtype, 16) || 'float32', domain: DOMAINS[q.domain] ? q.domain : 'surv' }));
+    const suggested = (Array.isArray(raw.suggested) ? raw.suggested : []).filter(g => g && idOk(g.field) && idOk(g.param)).slice(0, 400)
+      .map(g => ({ field: g.field, param: g.param, k: g.k == null ? null : fin(g.k), b: fin(g.b) || 0, formula: txt(g.formula, 80) || null }));
+    const obs = (Array.isArray(raw.suggested_observations) ? raw.suggested_observations : []).filter(o => Array.isArray(o) && idOk(o[0]) && idOk(o[1])).slice(0, 200).map(o => [o[0], o[1]]);
+    return { id: md.id, short: txt(md.short, 12) || md.id, name: txt(md.name, 40) || md.id, ep: txt(md.ep, 60), fmt: txt(md.fmt, 60) || '—',
+      domain: DOMAINS[md.domain] ? md.domain : 'surv', desc: txt(md.desc, 300) || '가져온 기능 모듈.', fields, params, suggested, obs, raw };
+  }
+  function addModule(m) {
+    const src = { id: m.id, short: m.short, name: m.name, path: null, ep: m.ep || null, fmt: m.fmt, domain: m.domain, mark: 'module', desc: m.desc, mod: true };
+    SOURCES.push(src);
+    srcById[m.id] = src;
+    addNode({ id: `src.${m.id}`, type: 'source', name: m.name, key: m.id.toLowerCase(), sub: m.ep || '입력 단자 미지정', domain: m.domain,
+      src: m.id, mark: 'module', desc: m.desc, dtype: 'stream', unit: '—', mod: m.id });
+    m.params.forEach(q => {
+      if (byId[`par.${q.id}`]) return; // 이미 있는 공통 파라미터는 그대로 씀
+      const par = { id: q.id, key: q.id, name: q.name, unit: q.unit, dtype: q.dtype, domain: q.domain, mod: m.id };
+      PARAMS.push(par);
+      parByKey[par.key] = par;
+      RULE_NAME[par.key] = par.name;
+      addNode({ id: `par.${q.id}`, type: 'param', name: q.name, key: q.id, sub: `${q.id} · ${q.unit}`, domain: q.domain,
+        pkey: par.key, unit: q.unit, dtype: q.dtype, desc: '모듈이 함께 가져온 공통 파라미터(제안). 원천과 관계없이 같은 이름·단위로 쓰는 값.', mod: m.id });
+    });
+    m.fields.forEach(f => {
+      const id = `rule.${m.id}.${f.id}`;
+      addNode({ id, type: 'rule', name: `${m.short} · ${f.name}`, key: `${m.id.toLowerCase()}_${f.id}`, sub: f.path, domain: m.domain,
+        src: m.id, pkey: null, field: f.path, srcUnit: f.unit, formula: '—', k: 1, b: 0, kind: 'mod', unit: '—', dtype: f.dtype,
+        desc: f.desc || `가져온 모듈의 원천 필드: ${f.path}. 공통 파라미터에 이으면 변환 규칙이 됨.`, mod: m.id, fid: f.id });
+      EDGES.push({ from: `src.${m.id}`, to: id, rel: 'feeds', card: '1:N', mod: m.id });
+    });
+    MODS.push(m);
+  }
+  // 모듈 필드를 공통 파라미터에 이음(필드 하나는 공통 파라미터 하나에만 이어짐). conv가 없으면 모듈의 권장 변환, 그것도 없으면 그대로(value)
+  function linkField(rule, parNode, conv) {
+    for (let i = EDGES.length - 1; i >= 0; i--) if (EDGES[i].from === rule.id && EDGES[i].rel === 'mapsTo') EDGES.splice(i, 1);
+    const par = parByKey[parNode.pkey];
+    const mod = MODS.find(m => m.id === rule.mod);
+    const g = conv || mod.suggested.find(x => x.field === rule.fid && x.param === par.id) || { k: 1, b: 0 };
+    rule.pkey = par.key;
+    rule.k = g.k == null ? null : g.k;
+    rule.b = g.b || 0;
+    rule.kind = g.k == null ? 'map' : 'mod';
+    rule.unit = par.unit;
+    rule.formula = g.k == null ? (g.formula || '대응 규칙') : (g.formula || convText(rule.k, rule.b));
+    EDGES.push({ from: rule.id, to: parNode.id, rel: 'mapsTo', card: 'N:1', user: true });
+  }
+  function unlinkField(rule) {
+    for (let i = EDGES.length - 1; i >= 0; i--) if (EDGES[i].from === rule.id && EDGES[i].rel === 'mapsTo') EDGES.splice(i, 1);
+    Object.assign(rule, { pkey: null, k: 1, b: 0, kind: 'mod', unit: '—', formula: '—' });
+  }
+  // 선 잇기: 모듈 필드 → 공통 파라미터, 공통 파라미터 → 영역 관측만 이을 수 있음(판정 입력으로는 잇지 않음)
+  function connect(fromId, toId) {
+    const a = byId[fromId], b = byId[toId];
+    if (!a || !b || a === b) return false;
+    if (a.type === 'rule' && b.type === 'param') {
+      if (!a.mod) { toast('기본 변환 규칙은 다시 잇지 않음. 가져온 모듈의 필드만 이을 수 있음.'); return false; }
+      linkField(a, b, null);
+    } else if (a.type === 'param' && b.type === 'obs') {
+      if (EDGES.some(e => e.from === a.id && e.to === b.id)) { toast('이미 이어져 있음.'); return false; }
+      EDGES.push({ from: a.id, to: b.id, rel: 'belongsTo', card: 'N:1', user: true });
+    } else {
+      toast('이을 수 있는 선: 모듈 필드 → 공통 파라미터, 공통 파라미터 → 영역 관측.');
+      return false;
+    }
+    changed();
+    return true;
+  }
+  // 모듈의 권장 연결을 한꺼번에 이음(이미 이어진 필드는 그대로 둠)
+  function applySuggested(modId) {
+    const m = MODS.find(x => x.id === modId);
+    if (!m) return 0;
+    let n = 0;
+    m.suggested.forEach(g => {
+      const rule = byId[`rule.${m.id}.${g.field}`], par = byId[`par.${g.param}`];
+      if (!rule || !par || rule.pkey) return;
+      linkField(rule, par, null);
+      n++;
+    });
+    m.obs.forEach(([pid, oid]) => {
+      const a = byId[`par.${pid}`], b = byId[oid];
+      if (!a || !b || b.type !== 'obs' || EDGES.some(e => e.from === a.id && e.to === b.id)) return;
+      EDGES.push({ from: a.id, to: b.id, rel: 'belongsTo', card: 'N:1', user: true });
+      n++;
+    });
+    if (n) changed();
+    return n;
+  }
+  function removeModule(modId) {
+    const i = MODS.findIndex(x => x.id === modId);
+    if (i < 0) return;
+    MODS.splice(i, 1);
+    const gone = new Set(NODES.filter(n => n.mod === modId).map(n => n.id));
+    // 다른 모듈 필드가 이 모듈의 공통 파라미터에 이어져 있었으면 그 필드는 미연결로 되돌림
+    NODES.forEach(n => { if (n.type === 'rule' && n.mod && n.mod !== modId && n.pkey && gone.has(`par.${parByKey[n.pkey].id}`)) unlinkField(n); });
+    for (let k = EDGES.length - 1; k >= 0; k--) if (gone.has(EDGES[k].from) || gone.has(EDGES[k].to)) EDGES.splice(k, 1);
+    for (let k = NODES.length - 1; k >= 0; k--) if (gone.has(NODES[k].id)) { delete byId[NODES[k].id]; NODES.splice(k, 1); }
+    for (let k = PARAMS.length - 1; k >= 0; k--) if (PARAMS[k].mod === modId) { delete parByKey[PARAMS[k].key]; delete RULE_NAME[PARAMS[k].key]; PARAMS.splice(k, 1); }
+    for (let k = SOURCES.length - 1; k >= 0; k--) if (SOURCES[k].id === modId) SOURCES.splice(k, 1);
+    delete srcById[modId];
+    changed();
+  }
+  // 가져오기: 정의를 확인하고 노드를 더함. 돌려주는 값 { ok, error?, id? }
+  function importModule(raw, opts = {}) {
+    const m = checkModule(raw);
+    if (m.error) return { ok: false, error: m.error };
+    addModule(m);
+    if (!opts.quiet) { changed(); if (O.built) select(`src.${m.id}`, { center: true }); }
+    return { ok: true, id: m.id };
+  }
+  // 이 브라우저에 저장·불러오기(가져온 모듈과 이은 선)
+  function saveModules() {
+    const mods = MODS.map(m => ({
+      manifest: m.raw,
+      links: NODES.filter(n => n.type === 'rule' && n.mod === m.id && n.pkey).map(n => ({ field: n.fid, param: parByKey[n.pkey].id, k: n.k, b: n.b, formula: n.formula })),
+    }));
+    const obs = EDGES.filter(e => e.user && e.rel === 'belongsTo').map(e => [e.from, e.to]);
+    try { localStorage.setItem(MOD_KEY, JSON.stringify({ v: 1, mods, obs })); return true; } catch (e) { return false; }
+  }
+  function loadModules() {
+    let d = null;
+    try { d = JSON.parse(localStorage.getItem(MOD_KEY) || 'null'); } catch (e) { d = null; }
+    if (!d || d.v !== 1 || !Array.isArray(d.mods)) return;
+    d.mods.forEach(x => {
+      const r = importModule(x && x.manifest, { quiet: true });
+      if (!r.ok) return;
+      (Array.isArray(x.links) ? x.links : []).forEach(l => {
+        const rule = byId[`rule.${r.id}.${l && l.field}`], par = byId[`par.${l && l.param}`];
+        if (rule && par) linkField(rule, par, { k: l.k == null ? null : fin(l.k), b: fin(l.b) || 0, formula: txt(l.formula, 80) || null });
+      });
+    });
+    (Array.isArray(d.obs) ? d.obs : []).forEach(o => {
+      if (!Array.isArray(o) || !byId[o[0]] || !byId[o[1]] || byId[o[0]].type !== 'param' || byId[o[1]].type !== 'obs') return;
+      if (!EDGES.some(e => e.from === o[0] && e.to === o[1])) EDGES.push({ from: o[0], to: o[1], rel: 'belongsTo', card: 'N:1', user: true });
+    });
+    reindex();
+    validate();
+  }
 
   function reach(id, adj, key) {
     const seen = new Set([id]);
@@ -346,8 +520,18 @@
     // 상세 텔레메트리 묶음(규칙 1개)은 두 개씩 옆으로 놓아 세로 길이를 줄임
     const HALF = (RULE_W - RGAPX) / 2;
     let half = null; // 왼쪽 칸에 놓인 묶음의 y
+    // 가져온 모듈의 아직 이어지지 않은 필드: 맨 위에 모듈별 묶음으로 둠(가져온 직후 바로 보이게)
+    MODS.forEach(m => {
+      const ids = NODES.filter(n => n.type === 'rule' && n.mod === m.id && !n.pkey && on(n.id)).map(n => n.id);
+      if (!ids.length) return;
+      const cols = Math.min(RULE_COLS, ids.length), rows = Math.ceil(ids.length / cols);
+      ids.forEach((id, i) => { P[id] = [x(1) + RPAD + (i % cols) * (NW + RGAPX), y + RHEAD + Math.floor(i / cols) * (NH + RGAPY)]; });
+      const h = RHEAD + rows * (NH + RGAPY) - RGAPY + RPAD;
+      groups.push({ mod: m, n: ids.length, ids, x: x(1), y, w: RPAD * 2 + cols * NW + (cols - 1) * RGAPX, h });
+      y += h + RGROUP_GAP;
+    });
     PARAMS.forEach(p => {
-      const rules = SENSORS.map(src => `rule.${src}.${p.key}`).filter(id => byId[id] && on(id));
+      const rules = rulesOfParam(p.key).map(n => n.id).filter(on);
       if (!rules.length) return;
       if (p.tel && rules.length === 1) {
         const right = half != null;
@@ -355,7 +539,7 @@
         const gx = x(1) + (right ? HALF + RGAPX : 0);
         P[rules[0]] = [gx + (HALF - NW) / 2, gy + RHEAD];
         const h = RHEAD + NH + RPAD;
-        groups.push({ param: p, n: 1, x: gx, y: gy, w: HALF, h });
+        groups.push({ param: p, n: 1, ids: rules, x: gx, y: gy, w: HALF, h });
         if (right) { half = null; } else { half = y; y += h + RGROUP_GAP; }
         return;
       }
@@ -364,16 +548,17 @@
       const rows = Math.ceil(rules.length / cols);
       rules.forEach((id, i) => { P[id] = [x(1) + RPAD + (i % cols) * (NW + RGAPX), y + RHEAD + Math.floor(i / cols) * (NH + RGAPY)]; });
       const h = RHEAD + rows * (NH + RGAPY) - RGAPY + RPAD;
-      groups.push({ param: p, n: rules.length, x: x(1), y, w: RPAD * 2 + cols * NW + (cols - 1) * RGAPX, h });
+      groups.push({ param: p, n: rules.length, ids: rules, x: x(1), y, w: RPAD * 2 + cols * NW + (cols - 1) * RGAPX, h });
       y += h + RGROUP_GAP;
     });
     O.groups = groups;
     // 원천: 수신 원천을 위에, 정의 데이터 원천을 아래에 둠
-    const srcs = SOURCES.map(s => `src.${s.id}`).filter(on);
-    srcs.forEach((id, i) => { P[id] = [x(0), TOP + i * (NH + 64) + (SENSORS.includes(byId[id].src) ? 0 : 60)]; });
+    // 가져온 모듈 원천은 맨 위에 둠
+    const srcs = [...SOURCES.filter(s => s.mod), ...SOURCES.filter(s => !s.mod)].map(s => `src.${s.id}`).filter(on);
+    srcs.forEach((id, i) => { P[id] = [x(0), TOP + i * (NH + 64) + (SENSORS.includes(byId[id].src) || byId[id].mod ? 0 : 60)]; });
     // 나머지 열: 상위 노드 중심의 평균 높이에 두고 겹치면 아래로 밂
     for (let col = 2; col <= 7; col++) {
-      const ids = NODES.filter(n => TYPES[n.type].col === col && on(n.id)).map(n => n.id);
+      const ids = NODES.filter(n => TYPES[n.type].col === col && on(n.id)).sort((a, b) => (b.mod ? 1 : 0) - (a.mod ? 1 : 0)).map(n => n.id);
       ids.forEach((id, i) => {
         const ps = (IN[id] || []).map(e => P[e.from]).filter(Boolean);
         const prev = i ? P[ids[i - 1]] : null;
@@ -416,6 +601,7 @@
   const sampleStale = (s, acId) => S.feedStale() || S.displayStatus(acId) === 'nodata' || TMS.isStale(S.now - s.t_last);
 
   function srcLive(id) {
+    if (srcById[id] && srcById[id].mod) return { cls: 'na', text: '가져온 모듈 · 값 미수신' };
     if (id === 'ABFAP' && !CTL) return { cls: 'na', text: '제어 모드에서만 수신' };
     if (CTL && (id === 'ENGINE' || id === 'POLICY' || id === 'FPL')) return { cls: 'na', text: '제어 모드: 쓰지 않음' };
     if (S.feedStale()) return { cls: 'nodata', text: '정보 없음' };
@@ -436,6 +622,7 @@
   }
   const nodeStatus = n => {
     if (n.type === 'source') return srcLive(n.src);
+    if (n.type === 'rule' && n.mod) return n.pkey ? { cls: 'normal', text: '이어짐 · 값 미수신' } : { cls: 'caution', text: '미연결' };
     if (n.type === 'rule' && !n.srcUnit) return { cls: 'caution', text: '시각 기준 미지정' };
     if (n.type === 'input') return { cls: 'na', text: '판정 엔진 수행' };
     return { cls: 'na', text: '정의됨' };
@@ -468,6 +655,7 @@
     return null;
   }
   function previewRow(n, acId) {
+    if (n.mod) return { st: `<span class="st-text--na">${n.pkey ? '모듈 값 미수신' : '미연결'}</span>`, inV: '—', outV: '—', at: '—', age: '—' };
     const s = sample(n.src, acId);
     const p = parByKey[n.pkey];
     if (s.state === 'na') return { st: '<span class="st-text--na">미적용</span>', inV: '—', outV: '—', at: '—', age: '—' };
@@ -504,7 +692,9 @@
   const glyph = (type, cls = 'og-gl') => `<svg class="${cls}" viewBox="0 0 16 16">${TYPES[type].ico}</svg>`;
   function buildGraph() {
     $('#og-cols').innerHTML = Object.values(TYPES).map(t => `<span class="og-colhead" style="left:${colX(t.col)}px">${t.label}</span>`).join('');
-    $('#og-nodes').innerHTML = NODES.map(n => `<div class="og-node og-node--${n.type}${n.mark ? ` og-node--${n.mark}` : ''}" data-id="${n.id}" title="${esc(n.name)}">
+    Object.keys(nodeEls).forEach(k => delete nodeEls[k]);
+    Object.keys(el3Set).forEach(k => delete el3Set[k]);
+    $('#og-nodes').innerHTML = NODES.map(n => `<div class="og-node og-node--${n.type}${n.mark ? ` og-node--${n.mark}` : ''}${n.mod ? ' og-node--mod' : ''}" data-id="${esc(n.id)}" title="${esc(n.name)}">
       <div class="og-node__l1">${glyph(n.type)}<b>${esc(n.name)}</b></div>
       <div class="og-node__l2">${esc(n.sub)}</div>
       <div class="og-node__l3" data-st></div>
@@ -513,8 +703,11 @@
   }
   // 변환 규칙 묶음 상자(공통 파라미터 이름 · 규칙 수). 누르면 해당 공통 파라미터를 고름
   function drawGroups() {
-    $('#og-groups').innerHTML = (O.groups || []).map(g => `<div class="og-group" data-go="par.${g.param.id}" style="left:${g.x}px;top:${g.y}px;width:${g.w}px;height:${g.h}px">
-      <span class="og-group__head">${glyph('param')}<b>${esc(g.param.name)}</b><em class="mono">${g.param.id}</em><span class="og-group__n mono">${g.n}</span></span></div>`).join('');
+    $('#og-groups').innerHTML = (O.groups || []).map((g, i) => (g.mod
+      ? `<div class="og-group og-group--unlinked" data-gi="${i}" data-go="src.${esc(g.mod.id)}" style="left:${g.x}px;top:${g.y}px;width:${g.w}px;height:${g.h}px">
+      <span class="og-group__head">${glyph('source')}<b>${esc(g.mod.name)}</b><em>미연결 필드</em><span class="og-group__n mono">${g.n}</span></span></div>`
+      : `<div class="og-group" data-gi="${i}" data-go="par.${g.param.id}" style="left:${g.x}px;top:${g.y}px;width:${g.w}px;height:${g.h}px">
+      <span class="og-group__head">${glyph('param')}<b>${esc(g.param.name)}</b><em class="mono">${g.param.id}</em><span class="og-group__n mono">${g.n}</span></span></div>`)).join('');
   }
   function placeNode(id) {
     const p = posOf(id), el = nodeEls[id];
@@ -533,7 +726,7 @@
     EDGES.forEach(e => {
       if (!vis.has(e.from) || !vis.has(e.to)) return;
       const on = lin && edgeLit(e, lin);
-      (on ? lit : parts).push(`<path class="${lin ? (on ? 'is-lit' : 'is-dim') : ''}" d="${edgePath(e)}"/>`);
+      (on ? lit : parts).push(`<path class="${lin ? (on ? 'is-lit' : 'is-dim') : ''}${e.user ? ' is-user' : ''}" d="${edgePath(e)}"/>`);
     });
     $('#og-edges').innerHTML = parts.join('') + lit.join(''); // 강조 관계를 위에 그림
   }
@@ -627,18 +820,21 @@
       el.classList.toggle('is-lit', !!O.lin && O.lin.all.has(n.id) && n.id !== O.sel);
       el.classList.toggle('is-dim', (!!O.lin && !O.lin.all.has(n.id)) || !m || !f);
       el.classList.toggle('is-match', !!q && m);
+      el.classList.toggle('is-unlinked', !!n.mod && n.type === 'rule' && !n.pkey);
     });
     drawEdges();
     // 묶음 상자: 묶인 규칙이 모두 흐리게 표시되면 상자도 흐리게 함
     document.querySelectorAll('#og-groups .og-group').forEach(g => {
-      const rules = NODES.filter(n => n.type === 'rule' && `par.${parByKey[n.pkey].id}` === g.dataset.go && O.vis.has(n.id));
-      g.classList.toggle('is-dim', rules.every(n => nodeEls[n.id].classList.contains('is-dim')));
-      g.classList.toggle('is-lit', !!O.lin && rules.some(n => O.lin.all.has(n.id)));
+      const ids = ((O.groups || [])[Number(g.dataset.gi)] || { ids: [] }).ids.filter(id => nodeEls[id] && O.vis.has(id));
+      g.classList.toggle('is-dim', ids.every(id => nodeEls[id].classList.contains('is-dim')));
+      g.classList.toggle('is-lit', !!O.lin && ids.some(id => O.lin.all.has(id)));
     });
     $('#og-count').textContent = `${O.vis.size} / ${NODES.length} 노드`;
     $('#og-chip-mode').textContent = O.lineage === 'selected' ? (O.sel ? '선택 계보' : '선택 계보 · 노드를 고를 것') : '전체 계보';
     document.querySelectorAll('#og-lineage [data-l]').forEach(b => b.classList.toggle('is-on', b.dataset.l === O.lineage));
     document.querySelectorAll('#og-tools [data-tool]').forEach(b => b.classList.toggle('is-on', b.dataset.tool === O.tool));
+    $('#og-connect').classList.toggle('is-on', O.tool === 'connect');
+    $('#og-canvas').classList.toggle('is-connect', O.tool === 'connect');
     $('#og-focus-param').classList.toggle('is-on', O.focusType === 'param');
     $('#og-canvas').classList.toggle('is-pan', O.tool === 'pan');
     renderHead();
@@ -661,7 +857,7 @@
   // ---------- 머리 ----------
   function renderHead() {
     document.querySelectorAll('#og-views [data-v]').forEach(b => b.classList.toggle('is-on', b.dataset.v === O.view));
-    $('#og-meta-save').textContent = O.dirty ? '노드 위치 변경 · 저장 안 함' : '데모 편집 · 저장 안 함';
+    $('#og-meta-save').textContent = O.dirty ? '저장 안 한 변경 있음' : MODS.length ? '가져온 모듈 저장됨 · 이 브라우저' : '데모 편집 · 저장 안 함';
     $('#og-meta-save').classList.toggle('is-dirty', O.dirty);
     document.querySelector('.pane-ograph').dataset.ov = O.view;
   }
@@ -676,7 +872,7 @@
       const closed = !q && O.closed[type];
       let lastP = null;
       const items = closed ? '' : list.map(n => {
-        const sub = type === 'rule' && n.pkey !== lastP ? `<div class="ox-sub">${esc(parByKey[n.pkey].name)}</div>` : '';
+        const sub = type === 'rule' && n.pkey !== lastP ? `<div class="ox-sub">${n.pkey ? esc(parByKey[n.pkey].name) : '미연결 필드'}</div>` : '';
         if (type === 'rule') lastP = n.pkey;
         const rules = type === 'source' ? (OUT[n.id] || []).filter(e => byId[e.to].type === 'rule').length : 0;
         return `${sub}<div class="ox-item${n.id === O.sel ? ' is-selected' : ''}${O.vis.has(n.id) ? '' : ' is-hidden'}" data-id="${n.id}">
@@ -698,10 +894,10 @@
   const kv = rows => `<dl class="kv2">${rows.map(([k, v]) => `<div><dt>${k}</dt><dd>${v}</dd></div>`).join('')}</dl>`;
   function relList(id) {
     const rows = [...(IN[id] || []).map(e => ({ e, other: e.from, dir: 'in' })), ...(OUT[id] || []).map(e => ({ e, other: e.to, dir: 'out' }))];
-    return `<div class="og-rels">${rows.map(r => `<button type="button" class="og-rel" data-go="${r.other}">
+    return `<div class="og-rels">${rows.map(r => `<div class="og-relrow"><button type="button" class="og-rel" data-go="${esc(r.other)}">
       <svg class="og-rel__ico" viewBox="0 0 16 16"><path d="${r.dir === 'in' ? 'M12 4L4.5 11.5M4.5 6v5.5H10' : 'M4 12l7.5-7.5M6 4.5h5.5V10'}"/></svg>
-      <span><b>${esc(byId[r.other].name)}</b><small class="mono">${r.e.rel} · ${r.e.card}</small></span>
-      <em>${r.dir === 'in' ? '상위' : '하위'}</em></button>`).join('')}</div>`;
+      <span><b>${esc(byId[r.other].name)}</b><small class="mono">${r.e.rel} · ${r.e.card}${r.e.user ? ' · 직접 이음' : ''}</small></span>
+      <em>${r.dir === 'in' ? '상위' : '하위'}</em></button>${r.e.user ? `<button type="button" class="og-relx" data-unlink="${EDGES.indexOf(r.e)}" title="이 선을 끊음">✕</button>` : ''}</div>`).join('')}</div>`;
   }
   function renderProps() {
     const box = $('#og-props');
@@ -725,11 +921,37 @@
     let extra = '';
     if (n.type === 'rule') {
       extra = sec('rule', '변환', '가상 예시', kv([['원천 필드', `<span class="mono">${esc(n.field)}</span>`], ['원천 단위', `<span class="mono">${esc(n.srcUnit || '미지정')}</span>`],
-        ['변환식', `<span class="mono">${esc(n.formula)}</span>`], ['공통 필드', `<span class="mono">${esc(parByKey[n.pkey].id)}</span>`]]));
+        ['변환식', `<span class="mono">${esc(n.formula)}</span>`], ['공통 필드', `<span class="mono">${n.pkey ? esc(parByKey[n.pkey].id) : '미연결'}</span>`]]));
+      // 가져온 모듈 필드: 이어진 뒤에는 변환식(공통 값 = 원천 값 × 곱 + 더함)을 여기서 정함
+      if (n.mod) {
+        const md = MODS.find(m => m.id === n.mod);
+        const sug = md ? md.suggested.filter(g => g.field === n.fid).map(g => g.param) : [];
+        const opts = [...PARAMS].sort((a, b) => (sug.includes(b.id) ? 1 : 0) - (sug.includes(a.id) ? 1 : 0))
+          .map(q => `<option value="${esc(q.id)}">${sug.includes(q.id) ? '권장 · ' : ''}${esc(q.name)} (${esc(q.id)} · ${esc(q.unit)})</option>`).join('');
+        extra += sec('modrule', '선 잇기', '가져온 모듈', !n.pkey
+          ? `<p class="d-hint og-modhint">아직 공통 파라미터에 이어지지 않음. 이 노드 오른쪽 끝의 점을 공통 파라미터까지 끌거나, 아래에서 골라 이을 것.</p>
+            <div class="og-pick"><select data-pick aria-label="이을 공통 파라미터">${opts}</select><button type="button" class="btn btn--sm btn--primary" data-act="link-pick">잇기</button></div>`
+          : `${n.kind === 'mod' ? `<div class="og-conv"><label>곱<input type="text" inputmode="decimal" data-conv="k" value="${n.k}"></label><label>더함<input type="text" inputmode="decimal" data-conv="b" value="${n.b}"></label></div>
+            <p class="d-hint og-modhint">공통 값 = 원천 값 × 곱 + 더함. 값을 바꾸면 변환식에 바로 반영됨.</p>` : '<p class="d-hint og-modhint">수치 변환이 아닌 대응 규칙(모듈 권장 식)임.</p>'}
+            <button type="button" class="btn btn--sm" data-act="unlink-field">이 필드의 선 끊기</button>`);
+      }
     } else if (n.type === 'source') {
       const s = srcById[n.src];
+      const fields = (OUT[n.id] || []).filter(e => byId[e.to].type === 'rule').map(e => byId[e.to]);
       extra = sec('src', '입력', '가상 예시', kv([['입력 단자', `<span class="mono">${esc(s.ep || '미지정')}</span>`], ['형식', esc(s.fmt)],
-        ['경로 이름', `<span class="mono">${esc(s.path || '—')}</span>`], ['변환 규칙', `<span class="mono">${(OUT[n.id] || []).filter(e => byId[e.to].type === 'rule').length}</span>`]]));
+        ['경로 이름', `<span class="mono">${esc(s.path || '—')}</span>`], ['변환 규칙', `<span class="mono">${fields.length}</span>`]]));
+      if (n.mod) {
+        const linked = fields.filter(f => f.pkey).length;
+        extra += sec('mod', '가져온 모듈', `필드 ${linked}/${fields.length} 이어짐`, `<p class="d-hint og-modhint">필드를 공통 파라미터에 이어야 온톨로지에 들어감. 값 변환은 모듈이 아니라 여기서 정한 변환식이 맡음.</p>
+          <div class="og-modbtns"><button type="button" class="btn btn--sm btn--primary" data-act="suggest">권장 연결 한꺼번에 잇기</button>
+          <button type="button" class="btn btn--sm" data-act="remove-mod">모듈 내보내기(제거)</button></div>`);
+      }
+    }
+    // 공통 파라미터를 영역 관측에 잇기(끌어서도 이을 수 있음)
+    if (n.type === 'param' && MODS.length) {
+      const linkedObs = new Set((OUT[n.id] || []).map(e => e.to));
+      const obsOpts = NODES.filter(x => x.type === 'obs' && !linkedObs.has(x.id)).map(x => `<option value="${esc(x.id)}">${esc(x.name)}</option>`).join('');
+      if (obsOpts) extra += sec('parobs', '영역 관측에 잇기', '직접 이음', `<div class="og-pick"><select data-pick aria-label="이을 영역 관측">${obsOpts}</select><button type="button" class="btn btn--sm" data-act="link-pick">잇기</button></div>`);
     }
     const live = (n.type === 'rule' || (n.type === 'param' && n.pkey !== 'sig'))
       ? sec('live', '현재 값', `기준 기체 <b class="mono">${refAc()}</b>`, '<div data-live="values"></div>') : '';
@@ -803,14 +1025,16 @@
         ${rules.map(r => `<tr data-rule="${r.id}" data-go="${r.id}" class="og-click${r.id === O.sel ? ' is-selected' : ''}">
           <td>${esc(srcById[r.src].short)}</td><td class="mono muted">${esc(srcById[r.src].ep || '미지정')}</td><td class="mono">${esc(r.field)}</td>
           <td class="r mono" data-c="inV"></td><td class="mono muted">${esc(r.srcUnit || '미지정')}</td><td class="mono">${esc(r.formula)}</td>
-          <td class="mono">${esc(parByKey[r.pkey].id)}</td><td class="r mono" data-c="outV"></td><td class="mono muted">${esc(r.unit)}</td>
+          <td class="mono">${r.pkey ? esc(parByKey[r.pkey].id) : '미연결'}</td><td class="r mono" data-c="outV"></td><td class="mono muted">${esc(r.unit)}</td>
           <td data-c="st"></td><td class="mono" data-c="at"></td><td class="r mono" data-c="age"></td></tr>`).join('')}</tbody></table>`
         : '<p class="d-hint">이 노드에는 원천별 입력 값이 없음(정의 데이터 또는 판정 엔진 결과). 판정 결과는 기체·판정 화면에서 확인함.</p>';
     } else if (O.dtab === 'mapping') {
       sub.innerHTML = '<span><b>파라미터 매핑</b> / 공통 파라미터 × 원천</span><span>원천 필드 · 변환식(가상 예시)</span>';
-      body.innerHTML = `<table class="tbl tbl--og"><thead><tr><th>공통 파라미터</th><th>단위</th>${SENSORS.map(s => `<th>${esc(srcById[s].short)}</th>`).join('')}</tr></thead><tbody>
+      const cols = [...SENSORS, ...MODS.map(m => m.id)];
+      const cell = (sid, p) => (srcById[sid].mod ? NODES.find(n => n.type === 'rule' && n.mod === sid && n.pkey === p.key) : byId[`rule.${sid}.${p.key}`]);
+      body.innerHTML = `<table class="tbl tbl--og"><thead><tr><th>공통 파라미터</th><th>단위</th>${cols.map(s => `<th>${esc(srcById[s].short)}</th>`).join('')}</tr></thead><tbody>
         ${PARAMS.filter(p => p.key !== 'sig').map(p => `<tr><td><b>${esc(p.name)}</b><small class="mono">${p.id}</small></td><td class="mono muted">${esc(p.unit)}</td>
-          ${SENSORS.map(s => { const r = byId[`rule.${s}.${p.key}`]; if (!r) return '<td class="muted">—</td>'; return `<td data-go="${r.id}" class="og-click og-map${r.id === O.sel ? ' is-selected' : ''}"><span class="mono">${esc(r.field)}</span><small class="mono">${esc(r.formula)}</small></td>`; }).join('')}</tr>`).join('')}</tbody></table>`;
+          ${cols.map(s => { const r = cell(s, p); if (!r) return '<td class="muted">—</td>'; return `<td data-go="${esc(r.id)}" class="og-click og-map${r.id === O.sel ? ' is-selected' : ''}"><span class="mono">${esc(r.field)}</span><small class="mono">${esc(r.formula)}</small></td>`; }).join('')}</tr>`).join('')}</tbody></table>`;
     } else if (O.dtab === 'rels') {
       const list = EDGES.filter(e => O.vis.has(e.from) && O.vis.has(e.to) && (!O.lin || edgeLit(e, O.lin)));
       sub.innerHTML = `<span><b>관계</b> / ${n ? `${esc(n.name)} 계보` : '전체'}</span><span>${list.length}개</span>`;
@@ -834,6 +1058,7 @@
     mode.textContent = live ? '실시간' : `재생 · ${kstMs(S.now)} KST`;
     NODES.forEach(n => {
       if (n.type !== 'source' && el3Set[n.id]) return;
+      if (!nodeEls[n.id]) return;
       const st = nodeStatus(n);
       const el = nodeEls[n.id].querySelector('[data-st]');
       const h = `<i class="og-st og-st--${st.cls}"></i>${st.text}`;
@@ -849,7 +1074,7 @@
     const vals = document.querySelector('#og-props [data-live="values"]');
     if (vals && O.sel) {
       const n = byId[O.sel];
-      const rules = n.type === 'rule' ? [n] : SENSORS.map(s => byId[`rule.${s}.${n.pkey}`]).filter(Boolean);
+      const rules = n.type === 'rule' ? [n] : rulesOfParam(n.pkey);
       setHTML(vals, `<table class="tbl"><thead><tr><th>원천</th><th class="r">출력 값</th><th>상태</th></tr></thead><tbody>${rules.map(r => {
         const v = previewRow(r, ac);
         return `<tr><td>${esc(srcById[r.src].short)}</td><td class="r mono">${v.outV}${v.outV !== '—' && r.pkey !== 't' ? ` <small class="og-u">${esc(r.unit)}</small>` : ''}</td><td>${v.st}</td></tr>`;
@@ -870,8 +1095,9 @@
       note: 'AAM TMS 관제 화면 데모의 가상 정의임. 개발·운영 정의가 아님.',
       types: Object.fromEntries(Object.entries(TYPES).map(([k, t]) => [k, t.label])),
       nodes: NODES.map(n => ({ id: n.id, type: n.type, name: n.name, key: n.key, domain: n.domain, unit: n.unit, dtype: n.dtype,
-        ...(n.type === 'rule' ? { source_field: n.field, source_unit: n.srcUnit, formula: n.formula } : {}), position: posOf(n.id).map(Math.round) })),
+        ...(n.type === 'rule' ? { source_field: n.field, source_unit: n.srcUnit, formula: n.formula } : {}), ...(n.mod ? { module: n.mod } : {}), position: posOf(n.id).map(Math.round) })),
       edges: EDGES,
+      modules: MODS.map(m => ({ id: m.id, name: m.name, fields: m.fields.length })),
     };
     const url = URL.createObjectURL(new Blob([JSON.stringify(doc, null, 2)], { type: 'application/json' }));
     const a = document.createElement('a');
@@ -883,7 +1109,48 @@
 
   // ---------- 조작 ----------
   const toast = m => TMS.panels.toast(m);
-  const NO_EDIT = '데모: 정의 추가·편집·연결은 하지 않음. 노드 위치 이동만 이 창 메모리에 남음.';
+  const NO_EDIT = '데모: 기본 정의는 고치지 않음. 기능 모듈을 가져와 그 필드를 공통 파라미터에 이을 수 있음.';
+  // 숫자·목록(관계 수, 원천 고르기)을 지금 정의에 맞춤
+  function refreshMeta() {
+    const cur = O.source;
+    const ids = [...SENSORS, ...MODS.map(m => m.id)];
+    $('#og-source').innerHTML = `<option value="all">전체 원천</option>${ids.map(id => `<option value="${esc(id)}">${esc(srcById[id].name)}</option>`).join('')}`;
+    O.source = ids.includes(cur) ? cur : 'all';
+    $('#og-source').value = O.source;
+    $('#og-n-graph').textContent = EDGES.length;
+    $('#og-n-objects').textContent = NODES.length;
+    $('#og-n-data').textContent = SOURCES.length;
+    $('#og-meta-rels').textContent = `${EDGES.length}개 관계`;
+  }
+  // 정의가 바뀜(모듈 가져오기·제거, 선 잇기·끊기): 색인·검증을 다시 하고 그래프를 다시 만듦
+  function changed() {
+    reindex();
+    validate();
+    O.dirty = true;
+    if (!O.built) return;
+    if (O.sel && !byId[O.sel]) O.sel = null;
+    Object.keys(O.pos).forEach(id => { if (!byId[id]) delete O.pos[id]; });
+    buildGraph();
+    refreshMeta();
+    O.layoutKey = null;
+    render();
+  }
+  // 잇는 중에 보이는 선(노드 오른쪽 끝 → 마우스 위치)
+  let linkEl = null;
+  function drawLink(fromId, wx, wy) {
+    const a = posOf(fromId);
+    const x1 = a[0] + NW, y1 = a[1] + NH / 2, dx = Math.max(36, Math.abs(wx - x1) * 0.5);
+    if (!linkEl) { linkEl = document.createElementNS('http://www.w3.org/2000/svg', 'path'); linkEl.setAttribute('class', 'og-link-temp'); }
+    linkEl.setAttribute('d', `M${x1.toFixed(1)} ${y1.toFixed(1)}C${(x1 + dx).toFixed(1)} ${y1.toFixed(1)} ${(wx - dx).toFixed(1)} ${wy.toFixed(1)} ${wx.toFixed(1)} ${wy.toFixed(1)}`);
+    $('#og-edges').appendChild(linkEl);
+  }
+  // 이을 수 있는 대상(모듈 필드 → 공통 파라미터, 공통 파라미터 → 영역 관측)을 표시함
+  function markTargets(fromId) {
+    const a = fromId ? byId[fromId] : null;
+    const want = !a ? null : a.type === 'rule' && a.mod ? 'param' : a.type === 'param' ? 'obs' : 'none';
+    NODES.forEach(n => { const el = nodeEls[n.id]; if (el) el.classList.toggle('is-target', !!want && n.type === want && n.id !== fromId); });
+    $('#og-canvas').classList.toggle('is-linking', !!a);
+  }
   function bindCanvas() {
     const cv = $('#og-canvas');
     let drag = null;
@@ -892,7 +1159,9 @@
       const nodeEl = e.target.closest('.og-node');
       const groupEl = nodeEl ? null : e.target.closest('.og-group');
       const id = nodeEl ? nodeEl.dataset.id : null;
-      drag = { x: e.clientX, y: e.clientY, moved: false, id: id || (groupEl ? groupEl.dataset.go : null), node: id && O.tool === 'select' ? id : null, tx: O.tx, ty: O.ty };
+      // 선 잇기: 노드 오른쪽 끝의 점에서 끌거나, "연결"을 켠 상태에서 노드를 끌면 시작함
+      const link = id && (e.target.closest('.og-port--out') || O.tool === 'connect') ? id : null;
+      drag = { x: e.clientX, y: e.clientY, moved: false, id: id || (groupEl ? groupEl.dataset.go : null), link, node: !link && id && O.tool === 'select' ? id : null, tx: O.tx, ty: O.ty };
       if (drag.node) drag.p = posOf(id).slice();
       cv.setPointerCapture(e.pointerId);
     });
@@ -900,6 +1169,13 @@
       if (!drag) return;
       const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
       if (!drag.moved && Math.hypot(dx, dy) < 4) return;
+      if (drag.link) {
+        if (!drag.moved) markTargets(drag.link);
+        drag.moved = true;
+        const r = cv.getBoundingClientRect();
+        drawLink(drag.link, (e.clientX - r.left - O.tx) / O.k, (e.clientY - r.top - O.ty) / O.k);
+        return;
+      }
       drag.moved = true;
       if (drag.node) {
         O.pos[drag.node] = [drag.p[0] + dx / O.k, drag.p[1] + dy / O.k];
@@ -914,13 +1190,22 @@
         applyView();
       }
     });
-    cv.addEventListener('pointerup', () => {
+    const endLink = () => { if (linkEl) linkEl.remove(); markTargets(null); };
+    cv.addEventListener('pointerup', e => {
       if (!drag) return;
       cv.classList.remove('is-panning');
-      if (!drag.moved) select(drag.id);
+      const d = drag;
       drag = null;
+      if (d.link && d.moved) {
+        endLink();
+        const hit = document.elementFromPoint(e.clientX, e.clientY);
+        const to = hit && hit.closest ? hit.closest('.og-node') : null;
+        if (to && to.dataset.id !== d.link && connect(d.link, to.dataset.id)) select(d.link);
+        return;
+      }
+      if (!d.moved) select(d.id);
     });
-    cv.addEventListener('pointercancel', () => { drag = null; cv.classList.remove('is-panning'); });
+    cv.addEventListener('pointercancel', () => { drag = null; cv.classList.remove('is-panning'); endLink(); });
     cv.addEventListener('wheel', e => {
       e.preventDefault();
       const r = cv.getBoundingClientRect();
@@ -957,7 +1242,33 @@
       if (O.view === 'graph') fit();
     }));
     $('#og-export').addEventListener('click', () => { exportJson(); toast('가상 정의를 JSON 파일로 내보냄'); });
-    $('#og-save').addEventListener('click', () => { O.dirty = false; renderHead(); toast('데모: 정의는 저장하지 않음. 노드 위치는 이 창 메모리에만 남음.'); });
+    $('#og-save').addEventListener('click', () => {
+      const ok = saveModules();
+      O.dirty = false;
+      renderHead();
+      toast(!ok ? '저장하지 못함(브라우저 저장소를 쓸 수 없음).' : MODS.length ? '가져온 모듈과 이은 선을 이 브라우저에 저장함. 기본 정의는 저장하지 않음.' : '데모: 기본 정의는 저장하지 않음. 노드 위치는 이 창 메모리에만 남음.');
+    });
+    // 선 잇기 켜고 끄기
+    $('#og-connect').addEventListener('click', () => {
+      O.tool = O.tool === 'connect' ? 'select' : 'connect';
+      render();
+      if (O.tool === 'connect') toast('선 잇기: 모듈 필드에서 공통 파라미터로, 공통 파라미터에서 영역 관측으로 끌 것.');
+    });
+    // 기능 모듈 가져오기: 모듈 정의 파일(JSON)을 고름
+    const file = $('#og-import-file');
+    $('#og-import').addEventListener('click', () => file.click());
+    file.addEventListener('change', () => {
+      const f = file.files && file.files[0];
+      file.value = '';
+      if (!f) return;
+      if (f.size > 512 * 1024) { toast('모듈 정의 파일이 너무 큼(512KB 이하).'); return; }
+      f.text().then(t => {
+        let raw = null;
+        try { raw = JSON.parse(t); } catch (e) { toast('모듈 정의 파일을 읽지 못함(JSON 아님).'); return; }
+        const r = importModule(raw);
+        toast(r.ok ? `모듈을 가져옴: ${srcById[r.id].name}. 필드를 공통 파라미터에 이을 것.` : `가져오지 못함: ${r.error}`);
+      });
+    });
     $('#ox-search').addEventListener('input', e => { O.q = e.target.value; render(); });
     $('#ox-collapse').addEventListener('click', () => { document.body.classList.add('assets-closed'); TMS.panels.update(); requestAnimationFrame(() => fit()); });
     $('#ox-body').addEventListener('click', e => {
@@ -1000,12 +1311,43 @@
         O.secClosed[s.dataset.sec] = !s.classList.contains('is-open');
         return;
       }
+      // 직접 이은 선 끊기
+      const x = e.target.closest('[data-unlink]');
+      if (x) {
+        const ed = EDGES[Number(x.dataset.unlink)];
+        if (!ed || !ed.user) return;
+        if (ed.rel === 'mapsTo' && byId[ed.from] && byId[ed.from].mod) unlinkField(byId[ed.from]);
+        else EDGES.splice(EDGES.indexOf(ed), 1);
+        changed();
+        return;
+      }
       if (onGo(e)) return;
       const a = e.target.closest('[data-act]');
       if (!a) return;
+      const n = O.sel ? byId[O.sel] : null;
       if (a.dataset.act === 'trace') { O.lineage = 'selected'; O.view = 'graph'; O.dtab = 'preview'; O.drawer = true; render({ fit: true }); }
       else if (a.dataset.act === 'center') { if (O.view !== 'graph') { O.view = 'graph'; render(); } centerOn(O.sel); }
+      else if (a.dataset.act === 'connect') { O.tool = 'connect'; if (O.view !== 'graph') O.view = 'graph'; render(); toast('선 잇기: 이 노드에서 이을 노드까지 끌 것.'); }
+      else if (a.dataset.act === 'suggest' && n && n.mod) { const k = applySuggested(n.mod); toast(k ? `권장 연결 ${k}개를 이음.` : '더 이을 권장 연결이 없음.'); }
+      else if (a.dataset.act === 'remove-mod' && n && n.mod) { const name = n.name; removeModule(n.mod); toast(`모듈을 내보냄: ${name}`); }
+      else if (a.dataset.act === 'unlink-field' && n && n.mod && n.type === 'rule') { unlinkField(n); changed(); }
+      else if (a.dataset.act === 'link-pick' && n) {
+        const pick = a.closest('.og-pick').querySelector('[data-pick]');
+        if (pick && pick.value) connect(n.id, n.type === 'rule' ? `par.${pick.value}` : pick.value);
+      }
       else toast(NO_EDIT);
+    });
+    // 가져온 모듈 필드의 변환식(곱·더함) 고치기
+    $('#og-props').addEventListener('change', e => {
+      const inp = e.target.closest('[data-conv]');
+      const n = O.sel ? byId[O.sel] : null;
+      if (!inp || !n || !n.mod || n.type !== 'rule' || !n.pkey || n.kind !== 'mod') return;
+      const v = Number(inp.value);
+      if (inp.value.trim() === '' || !isFinite(v) || (inp.dataset.conv === 'k' && v === 0)) { toast('숫자를 넣을 것(곱은 0이 아닌 값).'); inp.value = n[inp.dataset.conv]; return; }
+      n[inp.dataset.conv] = v;
+      n.formula = convText(n.k, n.b);
+      O.dirty = true;
+      render();
     });
   }
 
@@ -1020,12 +1362,9 @@
   }
   function build() {
     syncAcOptions();
-    $('#og-source').innerHTML = `<option value="all">전체 원천</option>${SENSORS.map(s => `<option value="${s}">${esc(srcById[s].name)}</option>`).join('')}`;
+    loadModules(); // 이 브라우저에 저장해 둔 모듈과 선
     $('#og-domain').innerHTML = `<option value="all">전체 도메인</option>${Object.entries(DOMAINS).map(([k, v]) => `<option value="${k}">${v}</option>`).join('')}`;
-    $('#og-n-graph').textContent = EDGES.length;
-    $('#og-n-objects').textContent = NODES.length;
-    $('#og-n-data').textContent = SOURCES.length;
-    $('#og-meta-rels').textContent = `${EDGES.length}개 관계`;
+    refreshMeta();
     buildGraph();
     bind();
     O.built = true;
@@ -1051,5 +1390,6 @@
     return false;
   }
 
-  TMS.ontology = { update, clear, focusSearch, telemetryView };
+  // importModule: 모듈 정의(객체)를 가져옴. 화면의 "모듈 가져오기"와 같은 동작
+  TMS.ontology = { update, clear, focusSearch, telemetryView, importModule, connect, modules: () => MODS.map(m => m.id) };
 })();
