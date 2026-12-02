@@ -434,6 +434,26 @@
     return { ...r, e, n, off, vs, gs, ev };
   }
 
+  // 자세(가상 값, 도): 3차원 보기에서 기체를 기울여 그리는 데 씀. 판정 항목에는 쓰지 않음.
+  // - 피치: 수직속도와 속도로 본 비행 경로각(앞뒤 2초 평균). ±15도로 제한
+  // - 롤: 기수 변화율과 속도로 본 정상 선회 경사각 atan(v·ω/g). 기수 변화율은 앞뒤 2초·5초 구간의 평균이라
+  //   경로점에서 꺾일 때 몇 초에 걸쳐 기울었다가 돌아옴. 오른쪽 선회가 +, ±30도로 제한
+  // - 지상에서는 둘 다 0. 시각에 대한 결정적 함수이므로 여러 창이 같은 값을 냄
+  const ATT_W1 = 2000, ATT_W2 = 5000, G = 9.80665;
+  const wrap180 = d => ((d + 540) % 360) - 180;
+  const clampAbs = (v, lim) => Math.max(-lim, Math.min(lim, v));
+  function attitude(ac, t, k) {
+    if (k.ground) return { pitch: 0, roll: 0 };
+    const a1 = kin(ac, t - ATT_W1), b1 = kin(ac, t + ATT_W1), a2 = kin(ac, t - ATT_W2), b2 = kin(ac, t + ATT_W2);
+    const vs = ((a1.ground ? 0 : a1.vs) + k.vs + (b1.ground ? 0 : b1.vs)) / 3;       // fpm
+    const gs = Math.max(8, (a1.gs + k.gs + b1.gs) / 3 * KT);                          // m/s
+    const pitch = clampAbs(Math.atan2(vs * 0.00508, gs) * 180 / Math.PI, 15);
+    const rate = (a, b, w) => (a.ground || b.ground ? 0 : wrap180(b.hdg - a.hdg) * Math.PI / 180 / (2 * w / 1000)); // rad/s
+    const omega = (rate(a1, b1, ATT_W1) + rate(a2, b2, ATT_W2)) / 2;
+    const roll = clampAbs(Math.atan(k.gs * KT * omega / G) * 180 / Math.PI, 30);
+    return { pitch: Math.round(pitch * 10) / 10, roll: Math.round(roll * 10) / 10 };
+  }
+
   const mismatchM = ev => 450 * Math.min(1, ev.u / 2);
 
   // 텔레메트리 링크 상태: 구성(이중/단일)과 두절된 링크
@@ -561,10 +581,11 @@
     else proc = { id: null, label: '이동 구간(절차 외)' };
 
     const sigBad = ov && ov.sig && inWin(ov.sig[ac.id], t);
+    const att = attitude(ac, t, k);
     return {
       id: ac.id, virtual: ac.virtual, type: ac.type, t, info_state: 'valid',
       status: j.status, cause: j.cause, items: j.items, reasons,
-      fused: { lat, lon, alt_ft: k.alt, gs_kt: k.gs, vs_fpm: k.vs, hdg: k.hdg, ground: k.ground, links },
+      fused: { lat, lon, alt_ft: k.alt, gs_kt: k.gs, vs_fpm: k.vs, hdg: k.hdg, pitch: att.pitch, roll: att.roll, ground: k.ground, links },
       paths: { ADSB: adsb, ...tlmPaths }, fusion, proc,
       // 기체별 텔레메트리 구성(조회 API telemetry_links, 운항 배정 순서). 미배정·구성 미지정은 빈 목록
       telemetry_links: unset ? [] : ts.links,
@@ -677,7 +698,7 @@
       if (lossStart(id, t, ov) != null) continue;
       const k = kin(ac, t);
       const ll = toLL(k.e, k.n);
-      out.push([t, ll[0], ll[1], k.alt, null]); // [시각, 위도, 경도, 고도(ft), 롤(가상 데이터에는 없음)]
+      out.push([t, ll[0], ll[1], k.alt, attitude(ac, t, k).roll]); // [시각, 위도, 경도, 고도(ft), 롤(도, 가상 값)]
     }
     return out;
   }

@@ -486,6 +486,7 @@
       ['속도', fresh ? `${Math.round(r.fused.gs_kt)} kt` : dash],
       ['수직속도', fresh ? `${Math.round(r.fused.vs_fpm)} fpm` : dash],
       ['진행 방향', fresh ? `${Math.round(r.fused.hdg)}°` : dash],
+      ['피치 · 롤', fresh && r.fused.pitch != null && r.fused.roll != null ? `${r.fused.pitch.toFixed(1)}° · ${r.fused.roll.toFixed(1)}°` : dash],
       ['위치', fresh ? `${r.fused.lat.toFixed(5)}°,<br>${r.fused.lon.toFixed(5)}°` : dash],
       ['마지막 수신', fresh ? ago(S.now - r.t) : `<span class="st-text--nodata">${ago(S.now - r.t)} 경과</span>`],
       ['데이터 출처', r.virtual ? '가상 주입' : `ADS-B · 텔레메트리(${tlmLinks(r).map(l => l.label).join('+')})`],
