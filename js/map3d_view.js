@@ -93,6 +93,33 @@
     const e = map.queryTerrainElevation([lon, lat]);
     return e == null || !isFinite(e) ? 0 : e;
   }
+  // 고정 표시(절차선·공중대기 경로·경로점)의 지형 높이: 한 번 읽은 값을 간직해 두고, 지형이 바뀌면 화면 한 장마다
+  // 정해진 시간(SG_BUDGET_MS)만큼만 나눠 다시 읽음. 한꺼번에 다시 읽으면 지도가 움직이는 동안 화면이 멈칫함
+  const SG_BUDGET_MS = 4;
+  const sgMap = new Map(), sgList = [];
+  let sgAt = 0, sgVer = -1, sgBusy = false;
+  function sGround(lat, lon) {
+    const k = lat + ',' + lon;
+    let c = sgMap.get(k);
+    if (!c) { c = { lat, lon, g: ground(lat, lon) }; sgMap.set(k, c); sgList.push(c); }
+    return c.g;
+  }
+  function sgReset() { sgMap.clear(); sgList.length = 0; sgAt = 0; sgBusy = false; sgVer = terrainVer; }
+  // 화면 한 장을 그릴 때마다 부름. 한 바퀴를 다 읽으면 고정 표시를 다시 만들게 함
+  function sgStep() {
+    if (!sgBusy) {
+      if (sgVer === terrainVer) return;
+      sgBusy = true; sgAt = 0; sgVer = terrainVer;
+    }
+    const t0 = performance.now();
+    while (sgAt < sgList.length) {
+      const c = sgList[sgAt++];
+      c.g = ground(c.lat, c.lon);
+      if ((sgAt & 15) === 0 && performance.now() - t0 > SG_BUDGET_MS) break;
+    }
+    if (sgAt >= sgList.length) { sgBusy = false; staticDirty = true; }
+    map.triggerRepaint();
+  }
   // 가상 데이터 고도의 기준면(m): 가상 버티포트 자리의 지형 높이를 거리 제곱 반비례로 섞은 값.
   // 버티포트 위에서는 그 버티포트의 지면 높이가 되고, 버티포트 사이에서는 부드럽게 이어짐. 제어 모드·격자 배경에서는 0
   const datumPts = [];
@@ -121,12 +148,18 @@
   }
   // 고도(m) → 장면 높이(m): 수직 과장을 곱하고 가상 데이터이면 기준면을 더함
   const zOf = (altM, lat, lon) => altM * VERT_EXAG + datum(lat, lon);
-  // 항적 점의 장면 좌표·지형 높이·기준면은 한 번 계산해 두고 기준점·지형이 바뀌면 다시 계산함
+  // 항적 점의 장면 좌표·지형 높이·기준면은 한 번 계산해 두고 기준점·지형이 바뀌면 다시 계산함.
+  // 지형이 바뀌었을 때는 한꺼번에 다시 읽지 않고 배치(layout) 한 번에 TRAIL_G_MAX개씩 나눠 읽음(지도가 움직이는 동안 멈칫하지 않게)
+  const TRAIL_G_MAX = 80;
+  let trailVer = 0, trailLeft = 0, trailStale = false;
   function trailPt(p) {
     let c = ptCache.get(p);
     if (!c) { c = { av: -1, tv: -1, x: 0, y: 0, g: 0, d: 0 }; ptCache.set(p, c); }
     if (c.av !== anchorVer) { const l = toLocal(p[1], p[2]); c.x = l.x; c.y = l.y; c.av = anchorVer; }
-    if (c.tv !== terrainVer) { c.g = ground(p[1], p[2]); c.d = datum(p[1], p[2]); c.tv = terrainVer; }
+    if (c.tv !== trailVer) {
+      if (c.tv < 0 || trailLeft > 0) { if (c.tv >= 0) trailLeft--; c.g = ground(p[1], p[2]); c.d = datum(p[1], p[2]); c.tv = trailVer; }
+      else trailStale = true;
+    }
     return c;
   }
   function metrics() {
@@ -194,6 +227,7 @@
     if (wantTerrain !== terrainOn) {
       map.setTerrain(wantTerrain ? { source: 'dem', exaggeration: VERT_EXAG } : null);
       terrainOn = wantTerrain;
+      sgReset();
     }
     tileErr.img = 0; tileErr.dem = 0;
     terrainVer++;
@@ -245,12 +279,13 @@
       update();
     });
     // 지형 높이 타일이 들어오면 지면 기준 표시(그림자·기둥·절차)를 다시 맞춤
-    map.on('data', e => { if (e.dataType === 'source' && e.sourceId === 'dem' && e.tile) { terrainVer++; staticDirty = true; } });
+    map.on('data', e => { if (e.dataType === 'source' && e.sourceId === 'dem' && e.tile) terrainVer++; });
     map.on('zoomend', () => { terrainVer++; staticDirty = true; syncZoomClass(); refresh(); });
     map.on('zoom', syncZoomClass);
-    map.on('dragstart', () => { if (S.follow) S.setFollow(false); userMoved = true; viewGo++; });
-    map.getCanvas().addEventListener('wheel', () => { userMoved = true; viewGo++; }, { passive: true });
-    map.on('moveend', () => {
+    map.on('dragstart', () => { if (S.follow) S.setFollow(false); userMoved = true; });
+    map.getCanvas().addEventListener('wheel', () => { userMoved = true; }, { passive: true });
+    map.on('moveend', e => {
+      landView(e);
       markViews();
       const c = map.getCenter();
       // 2차원 보기 위치도 같이 맞춰 둠(전환했을 때 같은 곳이 보이고, 기준 위치의 "지도 중심으로"도 같은 값을 씀)
@@ -433,7 +468,7 @@
       const n = Math.max(1, Math.min(80, Math.ceil(lenM / 150)));
       for (let k = i ? 1 : 0; k <= n; k++) {
         const f = k / n, lat = a[0] + (b[0] - a[0]) * f, lon = a[1] + (b[1] - a[1]) * f;
-        const l = toLocal(lat, lon), g = ground(lat, lon);
+        const l = toLocal(lat, lon), g = sGround(lat, lon);
         const a0 = alts ? alts[i] : null, a1 = alts ? alts[i + 1] : null;
         const z = a0 == null || a1 == null ? g + lift : Math.max(zOf((a0 + (a1 - a0) * f) * FT, lat, lon), g + lift);
         out.push({ x: l.x, y: l.y, z, g, seg: i });
@@ -473,7 +508,7 @@
       }
       // 경로점: 작은 구와 지면까지의 가는 기둥(고도가 읽히도록)
       p.ll.slice(1, -1).forEach((ll, i) => {
-        const l = toLocal(ll[0], ll[1]), g = ground(ll[0], ll[1]);
+        const l = toLocal(ll[0], ll[1]), g = sGround(ll[0], ll[1]);
         const a = alts[i + 1];
         const z = a == null ? g + mpp * 1.5 : Math.max(zOf(a * FT, ll[0], ll[1]), g + mpp * 1.5);
         const s = new T.Mesh(GEO.sphere, dotMat);
@@ -609,6 +644,9 @@
   function layout() {
     metrics();
     layoutMpp = mpp;
+    // 항적 점 지형 높이: 앞선 배치에서 모두 읽었으면 새 지형으로 넘어가고, 남았으면 이어서 읽음
+    if (!trailStale) trailVer = terrainVer;
+    trailStale = false; trailLeft = TRAIL_G_MAX;
     const sel = S.selected;
     const selRec = sel && S.recs[sel];
     const selProc = selRec && S.isFresh(sel) && selRec.proc && selRec.proc.id ? selRec.proc : null;
@@ -710,11 +748,12 @@
     if (renderFailed || !ready) return;
     try {
       const c = map.getCenter();
+      sgStep();
       if (Math.hypot((c.lat - anchor.lat) * 111320, (c.lng - anchor.lon) * 111320 * Math.cos(rad(c.lat))) > REANCHOR_M) { setAnchor(c.lat, c.lng); layout(); }
       else {
         // 확대 정도가 바뀌면 화면 크기 기준 요소(기체 크기·선 굵기·리본 폭)를 다시 맞춤
         metrics();
-        if (Math.abs(mpp / layoutMpp - 1) > 0.02) layout();
+        if (Math.abs(mpp / layoutMpp - 1) > 0.02 || trailStale) layout();
       }
       // 지도 투영 행렬(위·경도 메르카토르 좌표 → 화면)에 장면 좌표(기준점 기준 m) 변환을 곱함. 높이 축척은 지도 중심 위도 기준
       const sc = 1 / (40075016.686 * Math.cos(rad(c.lat)));
@@ -899,7 +938,7 @@
   // 지도 중심·확대·기울기·방향을 이름 붙여 이 브라우저(localStorage)에 저장함. 개수 제한 없음.
   // 같은 이름으로 저장하면 그 프리셋을 지금 보기로 바꿈
   const VIEWS_KEY = 'aamtms.map3d.views.v1';
-  let views = [], viewGo = 0;   // viewGo: 불러오는 중에 사용자가 지도를 움직이면 마지막 맞춤을 하지 않게 하는 번호
+  let views = [], viewFly = null;   // viewFly: 지금 프리셋으로 날아가는 중인 이동(없으면 null)
   const isNum = v => typeof v === 'number' && isFinite(v);
   const validView = v => !!v && typeof v.name === 'string' && !!v.name && [v.lat, v.lng, v.zoom, v.pitch, v.bearing].every(isNum);
   function loadViews() {
@@ -919,14 +958,32 @@
     const db = Math.abs(((map.getBearing() - v.bearing + 540) % 360) - 180);
     return Math.abs(c.lat - v.lat) < 1e-6 && Math.abs(c.lng - v.lng) < 1e-6 && Math.abs(map.getZoom() - v.zoom) < 1e-3 && Math.abs(map.getPitch() - v.pitch) < 1e-2 && db < 1e-2;
   }
+  // 프리셋으로 이동: 멀리 갈수록 높이 떴다가 내려앉는 비행 경로로 가고, 출발과 도착은 천천히 움직임
+  const easeInOut = t => t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+  // 이동 시간(ms): 거리(화면 몇 장인지)·확대 차이·방향 차이·기울기 차이가 클수록 길게
+  function flyMs(v) {
+    const a = maplibregl.MercatorCoordinate.fromLngLat(map.getCenter()), b = maplibregl.MercatorCoordinate.fromLngLat([v.lng, v.lat]);
+    const box = map.getContainer(), z0 = map.getZoom();
+    const screens = Math.hypot(b.x - a.x, b.y - a.y) * 512 * Math.pow(2, Math.min(z0, v.zoom)) / Math.max(box.clientWidth, box.clientHeight, 1);
+    const db = Math.abs(((v.bearing - map.getBearing() + 540) % 360) - 180), dp = Math.abs(v.pitch - map.getPitch());
+    return Math.max(900, Math.min(3200, 700 + 450 * Math.log2(1 + screens) + 220 * Math.abs(v.zoom - z0) + 5 * db + 6 * dp));
+  }
   function goView(v) {
     if (S.follow) S.setFollow(false);
     userMoved = true;
+    if (sameView(v)) { map.stop(); viewFly = null; markViews(); return; }
     const to = { center: [v.lng, v.lat], zoom: v.zoom, pitch: v.pitch, bearing: v.bearing };
-    const my = ++viewGo;
-    // 움직임이 끝난 뒤 저장한 값에 정확히 맞춤(지형 높이에 따라 움직이는 동안 확대 값이 조금 달라질 수 있음)
-    map.once('moveend', () => { if (my === viewGo && !sameView(v)) map.jumpTo(to); markViews(); });
-    map.easeTo({ ...to, duration: 600 });
+    const fly = viewFly = { v, to, arrived: false };
+    // essential: 사용자가 직접 고른 이동이므로 "동작 줄이기" 설정에서도 움직임을 보여 줌
+    map.flyTo({ ...to, duration: flyMs(v), easing: t => { if (t >= 1) fly.arrived = true; return easeInOut(t); }, essential: true }, { viewFly: fly });
+  }
+  // 끝까지 날아가 도착했을 때만 저장한 값에 정확히 맞춤(지형 높이 때문에 확대 값이 조금 다를 수 있음).
+  // 가는 도중에 사용자가 지도를 움직였거나 다른 프리셋을 골랐으면 맞추지 않음
+  function landView(e) {
+    const fly = e && e.viewFly;
+    if (!fly || fly !== viewFly) return;
+    viewFly = null;
+    if (fly.arrived && !sameView(fly.v)) map.jumpTo(fly.to);
   }
   function markViews() {
     document.querySelectorAll('#view-list .view-row').forEach(row => row.classList.toggle('is-on', sameView(views[+row.dataset.i] || {})));
