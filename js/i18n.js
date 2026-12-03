@@ -32,7 +32,6 @@
     '인터넷 연결 끊김: 지도 배경을 격자로 바꿈. 연결되면 원래 배경으로 돌아감.': 'Internet lost: switched to the grid basemap. The previous basemap returns when the connection is back.',
     '지도 타일을 불러오지 못함. 외부 연결이 없으면 배경을': 'Map tiles failed to load. Without internet, switch the basemap to',
     // 3차원 보기(map3d_view.js)
-    '3차원 보기 · 오른쪽 단추(또는 Ctrl)로 끌면 회전·기울이기 · 고도 기둥은 지면까지': '3D view · right-drag (or Ctrl-drag) to rotate/tilt · altitude poles reach the ground',
     '지형 높이 자료를 불러오지 못함. 받지 못한 곳은 평평하게 표시함.': 'Terrain elevation data failed to load. Missing areas are shown flat.',
     '3차원 보기 라이브러리를 불러오지 못함. 2차원 보기로 표시함.': '3D view libraries failed to load. Showing the 2D view.',
     '3차원 보기를 열지 못함(WebGL 필요). 2차원 보기로 표시함.': '3D view could not start (WebGL required). Showing the 2D view.',
@@ -95,7 +94,6 @@
     '2차원 보기(평면 지도)': '2D view (flat map)',
     '지도 보기 전환': 'Map view',
     '지도 정보(출처)': 'Map info (sources)',
-    '가상 예시 절차 · 좌표 임의값': 'Virtual example procedures · arbitrary coordinates',
     '경로별 수신 기체 비율 · A: ADS-B · T: 텔레메트리 · L: LoRa · M: MANET(링크 사용 기체 기준)': 'Share of aircraft received per path · A: ADS-B · T: Telemetry · L: LoRa · M: MANET (of aircraft using the link)',
     '판정 엔진 결과 표시 · 한계값은 절차·정책 데이터': 'engine output · limits from procedure/policy data',
     '연동 창 종료 요청을 받음. 이 창은 닫아도 됨.': 'Close request received. You may close this window.',
@@ -136,7 +134,6 @@
     'ABFAP 수신기 연결 끊김 · 마지막': 'ABFAP receiver disconnected · last',
     'ABFAP 항적 수신 중 · 판정 없음': 'Receiving ABFAP tracks · no verdict',
     'ABFAP 값을 m·m/s로 변환': 'ABFAP values converted to m · m/s',
-    'ABFAP 외부 항적 · 판정 없음': 'ABFAP external tracks · no verdict',
     'ABFAP 전송 항적에서 빠짐': 'Dropped from ABFAP push',
     '끊김(3초 넘게 미수신)': 'Lost (> 3 s without data)',
     '수신기 X-API-Key 검증': 'receiver checks X-API-Key',

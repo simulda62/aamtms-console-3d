@@ -304,8 +304,6 @@ body[data-view="detail"] .asset, body[data-view="detail_events"] .asset { grid-t
 #map3d .maplibregl-ctrl-group button { width: 36px; height: 36px; }
 #map3d .maplibregl-ctrl-compass .maplibregl-ctrl-icon { filter: invert(1) brightness(1.6); }
 .map3d-labels { position: absolute; inset: 0; z-index: 1; overflow: hidden; pointer-events: none; }
-body:not(.map-3d) .only-3d { display: none; }
-body.map-3d .map-note--3d { top: 76px; }
 .ctl-top { display: flex; gap: 10px; }
 /* 지도 보기 전환(2D / 3D): 지도 조작 단추와 같은 바탕·높이에, 켜진 쪽을 강조색 밑줄과 아이콘 색으로 표시(탭·구간 선택과 같은 방식) */
 .view-seg { display: flex; height: 38px; background: rgba(24, 24, 24, .94); border: 1px solid var(--line-2); }
@@ -358,14 +356,13 @@ body.map-3d .map-note--3d { top: 76px; }
 .map-bar__right.is-bad { color: var(--emergency); }
 .map-bar__right.is-replay { color: var(--replay); }
 
-.cop-chip, .map-note, .map-ctl, .gauges, .map-legend, .alert-strip { position: absolute; z-index: 800; }
+.cop-chip, .map-ctl, .gauges, .map-legend, .alert-strip { position: absolute; z-index: 800; }
 .cop-chip {
   top: 14px; left: 14px; display: flex; align-items: center; gap: 12px; padding: 8px 14px;
   background: rgba(24, 24, 24, .94); border: 1px solid var(--line-2);
   font-size: 11.5px; font-weight: 600; letter-spacing: .14em;
 }
 .cop-chip span { color: var(--accent); padding-left: 12px; border-left: 1px solid var(--line-2); }
-.map-note { top: 52px; left: 14px; font-size: 11px; color: var(--text-2); background: rgba(0, 0, 0, .5); padding: 2px 8px; }
 
 .map-ctl { top: 14px; right: 14px; display: flex; flex-direction: column; align-items: flex-end; gap: 10px; }
 .ctl-row { display: flex; align-items: flex-start; gap: 10px; }
@@ -982,7 +979,7 @@ body.is-closed .closed-overlay { display: grid; place-items: center; position: f
   .list-body { max-height: 50vh; }
   .pane-events { min-height: 320px; }
   .alert-strip { width: calc(100% - 28px); top: 92px; }
-  .map-note, .gauges { display: none; }
+  .gauges { display: none; }
   .layer-panel.is-open { display: none; }
   .player { gap: 8px; padding-inline: 16px; flex-wrap: wrap; padding-block: 6px; height: auto; }
   .player__track { order: 3; flex-basis: 100%; }
