@@ -248,9 +248,10 @@
     map.on('data', e => { if (e.dataType === 'source' && e.sourceId === 'dem' && e.tile) { terrainVer++; staticDirty = true; } });
     map.on('zoomend', () => { terrainVer++; staticDirty = true; syncZoomClass(); refresh(); });
     map.on('zoom', syncZoomClass);
-    map.on('dragstart', () => { if (S.follow) S.setFollow(false); userMoved = true; });
-    map.getCanvas().addEventListener('wheel', () => { userMoved = true; }, { passive: true });
+    map.on('dragstart', () => { if (S.follow) S.setFollow(false); userMoved = true; viewGo++; });
+    map.getCanvas().addEventListener('wheel', () => { userMoved = true; viewGo++; }, { passive: true });
     map.on('moveend', () => {
+      markViews();
       const c = map.getCenter();
       // 2차원 보기 위치도 같이 맞춰 둠(전환했을 때 같은 곳이 보이고, 기준 위치의 "지도 중심으로"도 같은 값을 씀)
       view2d.setCam(c.lat, c.lng, map.getZoom() + 1);
@@ -853,6 +854,7 @@
   }
   function show2d() {
     mode = '2d';
+    openViews(false);
     if (el3d) el3d.hidden = true;
     el2d.hidden = false;
     view2d.ensure(el2d);
@@ -893,6 +895,117 @@
       TMS.panels.toast('3차원 보기 라이브러리를 불러오지 못함. 2차원 보기로 표시함.');
     });
   }
+  // ---------- 보기 프리셋(3차원 시점 저장·불러오기) ----------
+  // 지도 중심·확대·기울기·방향을 이름 붙여 이 브라우저(localStorage)에 저장함. 개수 제한 없음.
+  // 같은 이름으로 저장하면 그 프리셋을 지금 보기로 바꿈
+  const VIEWS_KEY = 'aamtms.map3d.views.v1';
+  let views = [], viewGo = 0;   // viewGo: 불러오는 중에 사용자가 지도를 움직이면 마지막 맞춤을 하지 않게 하는 번호
+  const isNum = v => typeof v === 'number' && isFinite(v);
+  const validView = v => !!v && typeof v.name === 'string' && !!v.name && [v.lat, v.lng, v.zoom, v.pitch, v.bearing].every(isNum);
+  function loadViews() {
+    try { const d = JSON.parse(localStorage.getItem(VIEWS_KEY) || '[]'); views = Array.isArray(d) ? d.filter(validView) : []; } catch (e) { views = []; }
+  }
+  function storeViews() {
+    try { localStorage.setItem(VIEWS_KEY, JSON.stringify(views)); return true; } catch (e) { TMS.panels.toast('보기 프리셋을 저장하지 못함(브라우저 저장소 사용 불가)'); return false; }
+  }
+  function currentView(name) {
+    const c = map.getCenter();
+    return { name, lat: c.lat, lng: c.lng, zoom: map.getZoom(), pitch: map.getPitch(), bearing: map.getBearing() };
+  }
+  // 지금 시점이 프리셋과 같은지(불러온 프리셋을 목록에 표시하는 데 씀)
+  function sameView(v) {
+    if (!map) return false;
+    const c = map.getCenter();
+    const db = Math.abs(((map.getBearing() - v.bearing + 540) % 360) - 180);
+    return Math.abs(c.lat - v.lat) < 1e-6 && Math.abs(c.lng - v.lng) < 1e-6 && Math.abs(map.getZoom() - v.zoom) < 1e-3 && Math.abs(map.getPitch() - v.pitch) < 1e-2 && db < 1e-2;
+  }
+  function goView(v) {
+    if (S.follow) S.setFollow(false);
+    userMoved = true;
+    const to = { center: [v.lng, v.lat], zoom: v.zoom, pitch: v.pitch, bearing: v.bearing };
+    const my = ++viewGo;
+    // 움직임이 끝난 뒤 저장한 값에 정확히 맞춤(지형 높이에 따라 움직이는 동안 확대 값이 조금 달라질 수 있음)
+    map.once('moveend', () => { if (my === viewGo && !sameView(v)) map.jumpTo(to); markViews(); });
+    map.easeTo({ ...to, duration: 600 });
+  }
+  function markViews() {
+    document.querySelectorAll('#view-list .view-row').forEach(row => row.classList.toggle('is-on', sameView(views[+row.dataset.i] || {})));
+  }
+  const ICON_SET = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M13 8a5 5 0 1 1-1.6-3.7"/><path d="M13 2.6v2.6h-2.6"/></svg>';
+  const ICON_DEL = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>';
+  function renderViews() {
+    const box = document.getElementById('view-list');
+    if (!box) return;
+    box.textContent = '';
+    views.forEach((v, i) => {
+      const row = document.createElement('div');
+      row.className = 'view-row';
+      row.dataset.i = i;
+      const go = document.createElement('button');
+      go.type = 'button'; go.className = 'view-row__go'; go.dataset.act = 'go';
+      go.setAttribute('translate', 'no');           // 사용자가 적은 이름은 번역하지 않음
+      go.textContent = v.name; go.title = v.name;
+      const set = document.createElement('button');
+      set.type = 'button'; set.className = 'view-row__act'; set.dataset.act = 'set'; set.title = '현재 보기로 바꾸기'; set.innerHTML = ICON_SET;
+      const del = document.createElement('button');
+      del.type = 'button'; del.className = 'view-row__act'; del.dataset.act = 'del'; del.title = '프리셋 삭제'; del.innerHTML = ICON_DEL;
+      row.append(go, set, del);
+      box.appendChild(row);
+    });
+    markViews();
+  }
+  function saveView() {
+    if (mode !== '3d' || !map) return;   // 시점 값은 지도 그림이 다 뜨기 전에도 읽고 바꿀 수 있음
+    const inp = document.getElementById('view-name');
+    let name = inp ? inp.value.trim() : '';
+    if (!name) {
+      // 이름을 비워 두면 "보기 N"(영어 화면은 "View N")으로 붙임
+      const base = TMS.i18n.lang === 'en' ? 'View ' : '보기 ';
+      let n = views.length + 1;
+      while (views.some(v => v.name === base + n)) n++;
+      name = base + n;
+    }
+    const v = currentView(name);
+    const at = views.findIndex(x => x.name === name);
+    if (at >= 0) views[at] = v; else views.push(v);
+    if (!storeViews()) { loadViews(); renderViews(); return; }
+    if (inp) inp.value = '';
+    renderViews();
+  }
+  function openViews(open) {
+    const p = document.getElementById('view-panel'), b = document.getElementById('btn-views');
+    if (!p || !b) return;
+    p.classList.toggle('is-open', open);
+    b.classList.toggle('is-on', open);
+    b.setAttribute('aria-expanded', open ? 'true' : 'false');
+    if (open) {
+      // 배경·표시 패널과 같은 자리에 뜨므로 하나만 엶
+      const lp = document.getElementById('layer-panel'), lb = document.getElementById('btn-layers');
+      if (lp) lp.classList.remove('is-open');
+      if (lb) lb.classList.remove('is-on');
+      renderViews();
+    }
+  }
+  function bindViews() {
+    loadViews();
+    const p = document.getElementById('view-panel'), b = document.getElementById('btn-views');
+    if (!p || !b) return;
+    b.addEventListener('click', () => openViews(!p.classList.contains('is-open')));
+    const lb = document.getElementById('btn-layers');
+    if (lb) lb.addEventListener('click', () => openViews(false));
+    document.getElementById('view-save').addEventListener('click', saveView);
+    document.getElementById('view-name').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); saveView(); } });
+    document.getElementById('view-list').addEventListener('click', e => {
+      const btn = e.target.closest('[data-act]'), row = e.target.closest('.view-row');
+      if (!btn || !row || mode !== '3d' || !map) return;
+      const i = +row.dataset.i, v = views[i];
+      if (!v) return;
+      if (btn.dataset.act === 'go') goView(v);
+      else if (btn.dataset.act === 'set') { views[i] = currentView(v.name); if (!storeViews()) loadViews(); renderViews(); }
+      else if (btn.dataset.act === 'del') { views.splice(i, 1); if (!storeViews()) loadViews(); renderViews(); }
+    });
+  }
+
   function bindSwitch() {
     el3d = document.getElementById('map3d');
     btn3d = document.getElementById('btn-3d');
@@ -900,6 +1013,7 @@
     // 보기 전환 단추(2D / 3D): 누른 쪽 보기로 바꿈
     segBtns = Array.from(document.querySelectorAll('#view-seg [data-mode]'));
     segBtns.forEach(b => b.addEventListener('click', () => setMode(b.dataset.mode)));
+    bindViews();
     // 지도 정보(출처 표기) 단추: 접어 둔 출처 표기를 펼치고 접음(2차원·3차원 공통, 보임은 css .attr-open이 정함)
     const attrBtn = document.getElementById('btn-attr');
     if (attrBtn) attrBtn.addEventListener('click', () => {

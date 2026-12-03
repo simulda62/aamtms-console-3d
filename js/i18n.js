@@ -94,6 +94,11 @@
     '2차원 보기(평면 지도)': '2D view (flat map)',
     '지도 보기 전환': 'Map view',
     '지도 정보(출처)': 'Map info (sources)',
+    '보기 프리셋 이름': 'View preset name',
+    '보기 프리셋을 저장하지 못함(브라우저 저장소 사용 불가)': 'Could not save view presets (browser storage unavailable)',
+    '보기 프리셋': 'View presets',
+    '현재 보기로 바꾸기': 'Replace with current view',
+    '프리셋 삭제': 'Delete preset',
     '경로별 수신 기체 비율 · A: ADS-B · T: 텔레메트리 · L: LoRa · M: MANET(링크 사용 기체 기준)': 'Share of aircraft received per path · A: ADS-B · T: Telemetry · L: LoRa · M: MANET (of aircraft using the link)',
     '판정 엔진 결과 표시 · 한계값은 절차·정책 데이터': 'engine output · limits from procedure/policy data',
     '연동 창 종료 요청을 받음. 이 창은 닫아도 됨.': 'Close request received. You may close this window.',
@@ -824,13 +829,16 @@
     if (lang !== 'en' || !s || !HANGUL.test(s)) return s;
     return s.replace(RE, m => DICT[m]);
   }
+  // 사용자가 적은 글(translate="no" 안쪽)은 번역표로 바꾸지 않음
+  const raw = el => !!(el && el.closest && el.closest('[translate="no"]'));
   function fixText(n) {
     const v = n.nodeValue;
-    if (!HANGUL.test(v)) return;
+    if (!HANGUL.test(v) || raw(n.parentElement)) return;
     const nv = t(v);
     if (nv !== v) n.nodeValue = nv;
   }
   function fixAttrs(el) {
+    if (raw(el)) return;
     ATTRS.forEach(a => {
       const v = el.getAttribute(a);
       if (v && HANGUL.test(v)) { const nv = t(v); if (nv !== v) el.setAttribute(a, nv); }
