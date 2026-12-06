@@ -393,6 +393,7 @@ body:not(.map-3d) #btn-views, body:not(.map-3d) .view-panel { display: none; }
   padding: 5px 6px; background: none; border: 0; color: var(--text); font-size: 12.5px; text-align: left;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: pointer;
 }
+.view-row__key { display: inline-block; width: 10px; margin-right: 7px; font: 600 10.5px var(--mono); color: var(--muted); text-align: center; }
 .view-row__go:hover, .view-row__act:hover { background: #2a2a2a; }
 .view-row.is-on .view-row__go { color: var(--accent); }
 .view-row__act { width: 24px; height: 26px; padding: 0; display: grid; place-items: center; background: none; border: 0; color: var(--muted); cursor: pointer; }

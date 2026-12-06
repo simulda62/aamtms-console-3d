@@ -1001,7 +1001,11 @@
       const go = document.createElement('button');
       go.type = 'button'; go.className = 'view-row__go'; go.dataset.act = 'go';
       go.setAttribute('translate', 'no');           // 사용자가 적은 이름은 번역하지 않음
-      go.textContent = v.name; go.title = v.name;
+      // 숫자키 번호(1~9, 0은 열째). 열한째부터는 번호가 없음
+      const key = document.createElement('span');
+      key.className = 'view-row__key';
+      key.textContent = i < 9 ? String(i + 1) : i === 9 ? '0' : '';
+      go.append(key, document.createTextNode(v.name)); go.title = v.name;
       const set = document.createElement('button');
       set.type = 'button'; set.className = 'view-row__act'; set.dataset.act = 'set'; set.title = '현재 보기로 바꾸기'; set.innerHTML = ICON_SET;
       const del = document.createElement('button');
@@ -1060,6 +1064,16 @@
       if (btn.dataset.act === 'go') goView(v);
       else if (btn.dataset.act === 'set') { views[i] = currentView(v.name); if (!storeViews()) loadViews(); renderViews(); }
       else if (btn.dataset.act === 'del') { views.splice(i, 1); if (!storeViews()) loadViews(); renderViews(); }
+    });
+    // 숫자키: 1~9는 목록의 첫째~아홉째, 0은 열째 프리셋으로 이동. 글자를 적는 중이거나 3차원 지도가 보이지 않으면 듣지 않음
+    document.addEventListener('keydown', e => {
+      if (e.repeat || e.metaKey || e.ctrlKey || e.altKey || e.target.closest('input, textarea, select, [contenteditable]')) return;
+      if (e.key.length !== 1 || e.key < '0' || e.key > '9') return;
+      if (mode !== '3d' || !map || !el3d || !el3d.offsetParent || document.querySelector('.modal:not([hidden])')) return;
+      const v = views[e.key === '0' ? 9 : +e.key - 1];
+      if (!v) return;
+      e.preventDefault();
+      goView(v);
     });
   }
 
