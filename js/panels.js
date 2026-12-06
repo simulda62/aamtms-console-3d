@@ -871,6 +871,45 @@
     el.innerHTML = (bad ? feedMsg : '')
       + top.map(ev => `<div class="alert alert--${ev.to}" data-ac="${ev.ac}"><b>${ST[ev.to].label}</b><span>${ev.ac}${ev.virtual ? ' (가상)' : ''} · ${F.esc(ev.cause || '')} · ${kst(ev.t)}</span><button type="button" class="btn btn--sm btn--ack" data-ack="${ev.id}">확인</button></div>`).join('')
       + (un.length > 3 ? `<div class="alert alert--more">미확인 ${un.length - 3}건 더 있음</div>` : '');
+    fitAlertStrip();
+  }
+  // 경보 띠 자리: 평소에는 지도 위 가운데. 가운데에 두면 오른쪽 위 조작부(단추 줄, 펼친 창, 확대·축소 단추)에 가려질 때만
+  // 왼쪽으로 붙이고(왼쪽 위 표지 옆), 폭을 조작부 앞까지로 줄임. 그 자리가 너무 좁으면(STRIP_MIN 미만) 단추 줄 아래로 내려 왼쪽 끝에 붙임.
+  // 가려지는지는 늘 가운데에 둔 모양으로 따져서, 옮긴 뒤 판단이 뒤집히지 않게 함
+  const STRIP_GAP = 10, STRIP_EDGE = 14, STRIP_MIN = 220;
+  function fitAlertStrip() {
+    const el = $('#alert-strip'), wrap = el && el.parentElement;
+    if (!el || !wrap) return;
+    el.classList.remove('is-left', 'is-drop');
+    if (!el.offsetParent || !el.childElementCount) return;
+    const box = n => n.getBoundingClientRect();
+    const top = wrap.querySelector('.ctl-top'), row = wrap.querySelector('.ctl-row');
+    const ctl = [top, ...(row ? Array.from(row.children) : [])].filter(n => n && n.offsetParent).map(box);
+    const meets = (o, r) => o.bottom > r.top && o.top < r.bottom;       // 세로로 겹치는 것만 따짐
+    const limit = r => Math.min(...ctl.filter(o => meets(o, r)).map(o => o.left));
+    const mid = box(el), lim = limit(mid);
+    if (!(lim < mid.right + STRIP_GAP)) return;
+    const w = box(wrap), chip = wrap.querySelector('.cop-chip');
+    const cb = chip && chip.offsetParent ? box(chip) : null;
+    const edge = w.left + STRIP_EDGE;
+    const put = (start, l) => { el.style.setProperty('--strip-left', `${Math.round(start - w.left)}px`); el.style.setProperty('--strip-room', `${Math.max(0, Math.floor(l - STRIP_GAP - start))}px`); };
+    // 1) 같은 줄에서 왼쪽으로
+    const start = cb && meets(cb, mid) ? cb.right + STRIP_GAP : edge;
+    if (lim - STRIP_GAP - start >= STRIP_MIN) {
+      put(start, lim);
+      el.classList.add('is-left');
+      // 폭이 줄어 띠가 길어지면 아래쪽 창과 새로 겹칠 수 있어 한 번 더 따짐
+      const lim2 = limit(box(el));
+      if (lim2 >= lim) return;
+      if (lim2 - STRIP_GAP - start >= STRIP_MIN) { put(start, lim2); return; }
+    }
+    // 2) 단추 줄 아래로 내려 왼쪽 끝에. 펼친 창 때문에 그래도 좁으면 최소 폭은 지킴(이때는 펼친 창에 가려질 수 있음)
+    const y = Math.max(mid.top, top && top.offsetParent ? box(top).bottom + STRIP_GAP : mid.top);
+    el.style.setProperty('--strip-top', `${Math.round(y - w.top)}px`);
+    const floor = edge + STRIP_GAP + Math.min(STRIP_MIN, w.width - 2 * STRIP_EDGE);
+    put(edge, Math.max(floor, limit({ top: y, bottom: y + mid.height })));
+    el.classList.add('is-left', 'is-drop');
+    put(edge, Math.max(floor, limit(box(el))));
   }
   function ring(pct, label) {
     const r = 13, c = 2 * Math.PI * r;
@@ -923,6 +962,11 @@
       if (a) { S.select(a.dataset.ac); TMS.mapView.focus(a.dataset.ac); }
     };
     $('#alert-strip').addEventListener('click', ackOrSelect);
+    // 지도 폭, 조작부 단추 줄·펼친 창, 경보 개수가 바뀔 때마다 경보 띠 자리를 다시 정함
+    if (window.ResizeObserver) {
+      const ro = new ResizeObserver(fitAlertStrip);
+      ['.map-wrap', '.map-ctl .ctl-top', '.map-ctl .ctl-row', '#alert-strip'].forEach(q => { const n = $(q); if (n) ro.observe(n); });
+    }
     $('#events-body').addEventListener('click', ackOrSelect);
     document.querySelectorAll('#events-filter button').forEach(b => b.addEventListener('click', () => filterEvents(b.dataset.f)));
   }

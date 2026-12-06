@@ -492,6 +492,9 @@ body:not(.map-3d) .dev-sec--3d { display: none; }
 .lg--tlm { transform: none; border-radius: 50%; border-color: var(--tlm); }
 
 .alert-strip { top: 14px; left: 50%; transform: translateX(-50%); width: min(520px, 46%); display: flex; flex-direction: column; gap: 6px; }
+/* 가운데에 두면 오른쪽 위 조작부에 가려질 때: 왼쪽으로 붙이고 폭을 조작부 앞까지로 줄임. 그 자리도 좁으면 단추 줄 아래로 내림(자리 값은 js/panels.js fitAlertStrip이 정함) */
+.alert-strip.is-left { left: var(--strip-left, 14px); transform: none; max-width: var(--strip-room, none); }
+.alert-strip.is-left.is-drop { top: var(--strip-top, 62px); width: min(520px, var(--strip-room, 100%)); }
 .alert {
   display: flex; align-items: center; gap: 12px; padding: 8px 10px 8px 12px; cursor: pointer;
   background: rgba(24, 24, 24, .96); border: 1px solid var(--line-2); border-left: 3px solid var(--line-2);
