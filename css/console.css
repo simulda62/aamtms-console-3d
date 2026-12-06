@@ -305,8 +305,11 @@ body[data-view="detail"] .asset, body[data-view="detail_events"] .asset { grid-t
 #map3d .maplibregl-ctrl-compass .maplibregl-ctrl-icon { filter: invert(1) brightness(1.6); }
 .map3d-labels { position: absolute; inset: 0; z-index: 1; overflow: hidden; pointer-events: none; }
 .ctl-top { display: flex; gap: 10px; }
+/* 지도 위 맨 윗줄(왼쪽 표지, 가운데 경보 띠, 오른쪽 단추 줄)은 높이를 34px로 맞춤. 아래 확대·축소 단추 줄은 38px 그대로 */
+.ctl-top > .ctl-btn { width: 34px; height: 34px; }
+.ctl-top > .ctl-btn--text { width: auto; }
 /* 지도 보기 전환(2D / 3D): 지도 조작 단추와 같은 바탕·높이에, 켜진 쪽을 강조색 밑줄과 아이콘 색으로 표시(탭·구간 선택과 같은 방식) */
-.view-seg { display: flex; height: 38px; background: rgba(24, 24, 24, .94); border: 1px solid var(--line-2); }
+.view-seg { display: flex; height: 34px; background: rgba(24, 24, 24, .94); border: 1px solid var(--line-2); }
 .view-seg button {
   position: relative; display: flex; align-items: center; gap: 5px; padding: 0 8px 0 7px; overflow: hidden;
   background: none; border: none; color: var(--muted); font-size: 12.5px; font-weight: 600; letter-spacing: .06em;
@@ -327,7 +330,7 @@ body[data-view="detail"] .asset, body[data-view="detail_events"] .asset { grid-t
 @keyframes view-seg-load { from { transform: translateX(-20%); } to { transform: translateX(145%); } }
 /* 지도 영역이 좁을 때: 가운데 경보 띠와 겹치지 않게 오른쪽 위 단추를 줄임(기체 단추는 아이콘만, 더 좁으면 보기 전환도 글자만) */
 @container mapwrap (max-width: 960px) {
-  .ctl-top .ctl-btn--text { width: 38px; padding: 0; gap: 0; justify-content: center; }
+  .ctl-top .ctl-btn--text { width: 34px; padding: 0; gap: 0; justify-content: center; }
   .ctl-top .ctl-btn--text span { display: none; }
 }
 /* 입력 장치 단추가 하나 늘어난 만큼, 간격을 줄이고 보기 전환을 글자만 남겨 전체 폭을 예전과 같게 맞춤 */
@@ -364,7 +367,7 @@ body[data-view="detail"] .asset, body[data-view="detail_events"] .asset { grid-t
 
 .cop-chip, .map-ctl, .gauges, .map-legend, .alert-strip { position: absolute; z-index: 800; }
 .cop-chip {
-  top: 14px; left: 14px; display: flex; align-items: center; gap: 12px; padding: 8px 14px;
+  top: 14px; left: 14px; display: flex; align-items: center; gap: 12px; height: 34px; padding: 0 14px;
   background: rgba(24, 24, 24, .94); border: 1px solid var(--line-2);
   font-size: 11.5px; font-weight: 600; letter-spacing: .14em;
 }
@@ -496,7 +499,7 @@ body:not(.map-3d) .dev-sec--3d { display: none; }
 .alert-strip.is-left { left: var(--strip-left, 14px); transform: none; max-width: var(--strip-room, none); }
 .alert-strip.is-left.is-drop { top: var(--strip-top, 62px); width: min(520px, var(--strip-room, 100%)); }
 .alert {
-  display: flex; align-items: center; gap: 12px; padding: 8px 10px 8px 12px; cursor: pointer;
+  display: flex; align-items: center; gap: 12px; height: 34px; padding: 0 10px 0 12px; cursor: pointer;
   background: rgba(24, 24, 24, .96); border: 1px solid var(--line-2); border-left: 3px solid var(--line-2);
   box-shadow: 0 6px 18px rgba(0, 0, 0, .45);
 }
