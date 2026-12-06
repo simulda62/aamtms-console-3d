@@ -894,6 +894,7 @@
   function show2d() {
     mode = '2d';
     openViews(false);
+    openSpm(false);
     if (el3d) el3d.hidden = true;
     el2d.hidden = false;
     view2d.ensure(el2d);
@@ -1044,6 +1045,7 @@
       const lp = document.getElementById('layer-panel'), lb = document.getElementById('btn-layers');
       if (lp) lp.classList.remove('is-open');
       if (lb) lb.classList.remove('is-on');
+      openSpm(false);
       renderViews();
     }
   }
@@ -1077,6 +1079,115 @@
     });
   }
 
+  // ---------- 3D 마우스(3Dconnexion SpaceMouse) ----------
+  // 장치 값은 js/spacemouse.js가 받은 그대로 넘김. 여기서는 그 값으로 3차원 지도의 시점을 움직임(시점이 움직이는 방식):
+  // 오른쪽·앞으로 밀기 = 그쪽으로 이동, 비틀기 = 방향 돌리기, 뒤로 기울이기 = 기울기 키움, 들기 = 멀어짐(축소), 누르기 = 가까워짐(확대)
+  // 장치의 단추 N은 보기 프리셋 N번으로 이동. 속도·반대로 설정은 이 브라우저(localStorage)에만 저장
+  const SPM_KEY = 'aamtms.map3d.spacemouse.v1';
+  // 끝까지 밀었을 때의 빠르기(속도 1배 기준): 초당 화면 높이 1장, 방향 90도, 기울기 50도, 확대 1.6단계
+  // DEAD: 이보다 작은 값은 0으로 봄(손을 뗐을 때의 떨림). TAKE: 프리셋으로 가는 중에는 이만큼 밀어야 넘겨받음(단추를 누를 때 생기는 흔들림은 넘김)
+  // IDLE_MS: 이 시간 동안 값이 오지 않으면 멈춤(장치가 끊겼을 때 계속 움직이지 않게)
+  const SPM = { DEAD: 0.06, TAKE: 0.25, PAN: 1.0, TURN: 90, TILT: 50, ZOOM: 1.6, IDLE_MS: 700, MIN: 0.2, MAX: 3 };
+  const spm = { move: 1, turn: 1, zoom: 1, invMove: false, invTurn: false, invTilt: false, invZoom: false };
+  let spmAx = null, spmAt = 0, spmRaf = 0, spmLast = 0, spmDown = [];
+  // 작은 값은 더 작게(살짝 밀면 천천히, 끝까지 밀면 빠르게)
+  const spmCurve = v => { const a = Math.abs(v); if (a <= SPM.DEAD) return 0; const n = (a - SPM.DEAD) / (1 - SPM.DEAD); return Math.sign(v) * n * n; };
+  const spmUsable = () => mode === '3d' && !!map && !!el3d && !!el3d.offsetParent && !document.querySelector('.modal:not([hidden])');
+  function spmInput(ax, buttons) {
+    const fresh = buttons.filter(b => !spmDown.includes(b));
+    spmDown = buttons;
+    if (!spmUsable()) { spmAx = null; return; }
+    fresh.forEach(b => { const v = views[b - 1]; if (v) goView(v); });
+    spmAx = ax; spmAt = performance.now();
+    if (!spmRaf) { spmLast = 0; spmRaf = requestAnimationFrame(spmFrame); }
+  }
+  function spmFrame(t) {
+    spmRaf = 0;
+    const ax = spmAx;
+    if (!ax || !spmUsable()) return;
+    if (performance.now() - spmAt > SPM.IDLE_MS) { spmAx = null; return; }
+    const sgn = on => (on ? -1 : 1);
+    const right = spmCurve(ax.x) * spm.move * sgn(spm.invMove), fwd = spmCurve(-ax.y) * spm.move * sgn(spm.invMove);
+    const up = spmCurve(-ax.z) * spm.zoom * sgn(spm.invZoom), yaw = spmCurve(ax.rz) * spm.turn * sgn(spm.invTurn), tilt = spmCurve(ax.rx) * spm.turn * sgn(spm.invTilt);
+    if (!right && !fwd && !up && !yaw && !tilt) return;                       // 가운데로 돌아옴: 다음 값이 올 때까지 쉼
+    if (viewFly && Math.max(...Object.values(ax).map(Math.abs)) < SPM.TAKE) { spmRaf = requestAnimationFrame(spmFrame); return; }
+    const dt = spmLast ? Math.min(0.1, (t - spmLast) / 1000) : 1 / 60;
+    spmLast = t;
+    if (S.follow) S.setFollow(false);
+    userMoved = true;
+    const c = map.getCenter(), z = map.getZoom(), b = rad(map.getBearing()), k = Math.cos(rad(c.lat));
+    // 화면 높이를 기준으로 한 이동 거리(m): 가까이 보면 조금, 멀리 보면 많이 움직임
+    const d = 40075016.686 * k / (512 * Math.pow(2, z)) * map.getContainer().clientHeight * SPM.PAN * dt;
+    const east = (right * Math.cos(b) + fwd * Math.sin(b)) * d, north = (-right * Math.sin(b) + fwd * Math.cos(b)) * d;
+    map.jumpTo({
+      center: [c.lng + east / (111320 * Math.max(0.01, k)), Math.max(-85, Math.min(85, c.lat + north / 110540))],
+      bearing: map.getBearing() + yaw * SPM.TURN * dt,
+      pitch: Math.max(0, Math.min(map.getMaxPitch(), map.getPitch() + tilt * SPM.TILT * dt)),
+      zoom: Math.max(map.getMinZoom(), Math.min(map.getMaxZoom(), z - up * SPM.ZOOM * dt)),
+    });
+    spmRaf = requestAnimationFrame(spmFrame);
+  }
+  function spmSync() {
+    const SM = TMS.spacemouse, on = SM.connected();
+    const b = document.getElementById('btn-spm'), n = document.getElementById('spm-name'), c = document.getElementById('spm-connect');
+    if (b) b.classList.toggle('is-linked', on);
+    if (n) {
+      // 장치 이름은 번역하지 않음
+      if (on) n.setAttribute('translate', 'no'); else n.removeAttribute('translate');
+      n.textContent = on ? SM.name() : '연결 안 됨';
+      n.title = on ? SM.name() : '';
+    }
+    if (c) c.textContent = on ? '끊기' : '연결';
+    if (!on) { spmAx = null; spmDown = []; }
+  }
+  function openSpm(open) {
+    const p = document.getElementById('spm-panel'), b = document.getElementById('btn-spm');
+    if (!p || !b) return;
+    p.classList.toggle('is-open', open);
+    b.classList.toggle('is-on', open);
+    b.setAttribute('aria-expanded', open ? 'true' : 'false');
+    if (open) {
+      // 다른 패널과 같은 자리에 뜨므로 하나만 엶
+      openViews(false);
+      const lp = document.getElementById('layer-panel'), lb = document.getElementById('btn-layers');
+      if (lp) lp.classList.remove('is-open');
+      if (lb) lb.classList.remove('is-on');
+    }
+  }
+  function bind3dMouse() {
+    const SM = TMS.spacemouse, b = document.getElementById('btn-spm'), p = document.getElementById('spm-panel');
+    if (!SM || !SM.supported || !b || !p) { document.body.classList.add('no-hid'); return; }
+    try {
+      const o = JSON.parse(localStorage.getItem(SPM_KEY) || '{}') || {};
+      ['move', 'turn', 'zoom'].forEach(k => { if (isNum(o[k])) spm[k] = Math.max(SPM.MIN, Math.min(SPM.MAX, o[k])); });
+      ['invMove', 'invTurn', 'invTilt', 'invZoom'].forEach(k => { if (typeof o[k] === 'boolean') spm[k] = o[k]; });
+    } catch (err) { /* 저장소를 쓸 수 없으면 기본값으로 */ }
+    const store = () => { try { localStorage.setItem(SPM_KEY, JSON.stringify(spm)); } catch (err) { /* 저장하지 못해도 이번 화면에서는 적용됨 */ } };
+    [['spm-move', 'move'], ['spm-turn', 'turn'], ['spm-zoom', 'zoom']].forEach(([id, k]) => {
+      const el = document.getElementById(id);
+      if (!el) return;
+      el.value = spm[k];
+      el.addEventListener('input', () => { spm[k] = Math.max(SPM.MIN, Math.min(SPM.MAX, +el.value || 1)); store(); });
+    });
+    [['spm-inv-move', 'invMove'], ['spm-inv-turn', 'invTurn'], ['spm-inv-tilt', 'invTilt'], ['spm-inv-zoom', 'invZoom']].forEach(([id, k]) => {
+      const el = document.getElementById(id);
+      if (!el) return;
+      el.checked = spm[k];
+      el.addEventListener('change', () => { spm[k] = el.checked; store(); });
+    });
+    b.addEventListener('click', () => openSpm(!p.classList.contains('is-open')));
+    const lb = document.getElementById('btn-layers');
+    if (lb) lb.addEventListener('click', () => openSpm(false));
+    const c = document.getElementById('spm-connect');
+    if (c) c.addEventListener('click', () => {
+      if (SM.connected()) SM.disconnect();
+      else SM.connect().then(r => { if (r === 'fail') TMS.panels.toast('3D 마우스를 열지 못함(다른 프로그램이 쓰고 있거나 브라우저가 막음)'); });
+    });
+    SM.listen(spmInput, spmSync);
+    spmSync();
+    SM.restore();
+  }
+
   function bindSwitch() {
     el3d = document.getElementById('map3d');
     btn3d = document.getElementById('btn-3d');
@@ -1085,6 +1196,7 @@
     segBtns = Array.from(document.querySelectorAll('#view-seg [data-mode]'));
     segBtns.forEach(b => b.addEventListener('click', () => setMode(b.dataset.mode)));
     bindViews();
+    bind3dMouse();
     // 지도 정보(출처 표기) 단추: 접어 둔 출처 표기를 펼치고 접음(2차원·3차원 공통, 보임은 css .attr-open이 정함)
     const attrBtn = document.getElementById('btn-attr');
     if (attrBtn) attrBtn.addEventListener('click', () => {

@@ -386,6 +386,16 @@ body[data-view="detail"] .asset, body[data-view="detail_events"] .asset { grid-t
 .view-panel.is-open { display: block; }
 .view-panel h4 { margin: 0 0 8px; font-size: 11px; font-weight: 700; letter-spacing: .12em; color: var(--text); }
 body:not(.map-3d) #btn-views, body:not(.map-3d) .view-panel { display: none; }
+/* 3D 마우스(3차원 보기 전용, 장치 읽기 기능이 없는 브라우저에서는 단추를 숨김) */
+body:not(.map-3d) #btn-spm, body.no-hid #btn-spm { display: none; }
+#btn-spm { position: relative; }
+#btn-spm.is-linked::after { content: ""; position: absolute; top: 6px; right: 6px; width: 5px; height: 5px; border-radius: 50%; background: var(--accent); }
+.spm-dev { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 6px; margin-bottom: 10px; }
+.spm-dev__name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; color: var(--text-2); }
+.spm-rng { display: grid; grid-template-columns: 62px minmax(0, 1fr); align-items: center; gap: 8px; padding: 3px 0; font-size: 12.5px; }
+.spm-rng input { width: 100%; min-width: 0; margin: 0; accent-color: var(--accent); }
+.spm-chk { display: flex; align-items: center; gap: 9px; padding: 4px 0; cursor: pointer; }
+.spm-rng + .spm-chk { margin-top: 8px; }
 .view-list { display: flex; flex-direction: column; gap: 2px; margin: 0 -6px 10px; }
 .view-list:empty { display: none; }
 .view-row { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; }
