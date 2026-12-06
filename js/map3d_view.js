@@ -775,9 +775,13 @@
   }
 
   // 표지 위치: 기체의 화면 위치에 붙이고, 겹치면 아래로 비켜 놓음(2차원 보기와 같은 방식)
+  // 표지는 기체 모형(화면에 그려진 크기)과 선택 고리 바깥에 LBL_GAP만큼 띄워 놓음. 가까이 볼수록 모형이 커지므로 그만큼 더 띄움
+  const LBL_GAP = 10, LBL_RING = 23;
   function placeLabels() {
     const placed = [];
     const items = [];
+    // 화면 오른쪽 방향(동·북 성분)으로 모형 반지름만큼 떨어진 점을 화면에 옮겨, 그 기체가 화면에서 차지하는 반지름(px)을 구함
+    const br = rad(map.getBearing()), rx = Math.cos(br), ry = -Math.sin(br), rm = kAc * SPAN / 2;
     M.AIRCRAFT.forEach(ac => {
       const e = ents[ac.id];
       if (!e || !e.pos) return;
@@ -789,12 +793,15 @@
       if (!e.shown) { e.el.style.display = ''; e.shown = true; }
       e.el.style.transform = `translate(${p.x.toFixed(1)}px,${p.y.toFixed(1)}px)`;
       if (!e.lw) { e.lw = e.lab.offsetWidth; e.lh = e.lab.offsetHeight; }
+      const q = project(e.pos.x + rx * rm, e.pos.y + ry * rm, e.pos.z);
+      const dx = Math.round(Math.max(q ? Math.hypot(q.x - p.x, q.y - p.y) : 0, LBL_RING) + LBL_GAP);
+      if (e.dx !== dx) { e.dx = dx; e.lab.style.setProperty('--dx', `${dx}px`); }
       if (e.lw) items.push(e);
     });
     items.sort((a, b) => (b.sel - a.sel) || a.scr.y - b.scr.y || a.scr.x - b.scr.x).forEach(e => {
       let dy = 0;
       for (let k = 0; k < 10; k++) {
-        const box = { x: e.scr.x + 14, y: e.scr.y - 16 + dy, w: e.lw, h: e.lh };
+        const box = { x: e.scr.x + e.dx, y: e.scr.y - 16 + dy, w: e.lw, h: e.lh };
         const hit = placed.some(b => box.x < b.x + b.w + 4 && b.x < box.x + box.w + 4 && box.y < b.y + b.h + 2 && b.y < box.y + box.h + 2);
         if (!hit) { placed.push(box); e.box = box; break; }
         dy += e.lh + 4;

@@ -559,7 +559,10 @@ body:not(.map-3d) .dev-sec--3d { display: none; }
 .vp__label { position: absolute; left: 25px; top: 2px; white-space: nowrap; font-size: 11px; font-weight: 600; text-shadow: 0 0 3px #000, 0 0 3px #000; }
 /* 3차원 보기 표지: 기체의 화면 위치(0×0 기준점)에 2차원 보기와 같은 표지를 붙임 */
 .mk3 { position: absolute; left: 0; top: 0; width: 0; height: 0; }
-.mk3 .mk__label { left: 14px; top: -16px; }
+/* 표지는 기체 모형·선택 고리 바깥에 둠(--dx는 js/map3d_view.js placeLabels가 기체의 화면 크기로 정함). 비켜 놓았을 때의 연결선도 같은 거리로 이음 */
+.mk3 .mk__label { left: var(--dx, 33px); top: -16px; }
+.mk3 .mk__label.is-shifted::before { left: calc(-1 * var(--dx, 33px)); }
+.mk3 .mk__label.is-shifted::after { left: calc(-1 * var(--dx, 33px)); width: calc(var(--dx, 33px) - 1px); }
 .mk3__ring { position: absolute; left: -23px; top: -23px; width: 46px; height: 46px; border: 1.5px solid currentColor; border-radius: 50%; opacity: 0; }
 .mk3.is-selected .mk3__ring { opacity: .95; box-shadow: 0 0 0 1px rgba(0, 0, 0, .55), inset 0 0 0 1px rgba(0, 0, 0, .55); }
 .mk3.mk--emergency .mk3__ring { opacity: 1; animation: halo 1s ease-out infinite; }
