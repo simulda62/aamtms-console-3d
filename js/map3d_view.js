@@ -944,15 +944,50 @@
   // ---------- 보기 프리셋(3차원 시점 저장·불러오기) ----------
   // 지도 중심·확대·기울기·방향을 이름 붙여 이 브라우저(localStorage)에 저장함. 개수 제한 없음.
   // 같은 이름으로 저장하면 그 프리셋을 지금 보기로 바꿈
-  const VIEWS_KEY = 'aamtms.map3d.views.v1';
-  let views = [], viewFly = null;   // viewFly: 지금 프리셋으로 날아가는 중인 이동(없으면 null)
+  // 지역(기준 위치)마다 따로 저장함(2026-12-06): { 지역: [프리셋, ...] }. 기준 위치를 바꾸면 화면을 다시 불러오므로 지역은 불러올 때 한 번 정함.
+  // 목록에 있는 기준 위치는 그 이름(seongsan 등), 직접 입력한 위치는 좌표(소수 5자리)로 가름
+  const VIEWS_KEY = 'aamtms.map3d.views.v2', VIEWS_KEY_OLD = 'aamtms.map3d.views.v1';
+  const VIEW_REGION = TMS.LOCATION_PRESETS[TMS.LOCATION.key] ? TMS.LOCATION.key : `ll:${TMS.LOCATION.ll[0].toFixed(5)},${TMS.LOCATION.ll[1].toFixed(5)}`;
+  let views = [], viewFly = null;   // views: 지금 지역의 프리셋. viewFly: 지금 프리셋으로 날아가는 중인 이동(없으면 null)
   const isNum = v => typeof v === 'number' && isFinite(v);
   const validView = v => !!v && typeof v.name === 'string' && !!v.name && [v.lat, v.lng, v.zoom, v.pitch, v.bearing].every(isNum);
-  function loadViews() {
-    try { const d = JSON.parse(localStorage.getItem(VIEWS_KEY) || '[]'); views = Array.isArray(d) ? d.filter(validView) : []; } catch (e) { views = []; }
+  // 지역을 나누기 전에 저장한 목록(v1)은 프리셋마다 지도 중심이 가장 가까운 기준 위치의 지역으로 한 번 옮김. 옛 목록은 지우지 않고 둠
+  function splitOldViews() {
+    let old = [];
+    try { const d = JSON.parse(localStorage.getItem(VIEWS_KEY_OLD) || '[]'); if (Array.isArray(d)) old = d.filter(validView); } catch (e) { return {}; }
+    const spots = Object.entries(TMS.LOCATION_PRESETS).map(([k, p]) => [k, p.ll]);
+    if (!TMS.LOCATION_PRESETS[VIEW_REGION]) spots.push([VIEW_REGION, TMS.LOCATION.ll]);
+    const all = {};
+    old.forEach(v => {
+      const far = ll => Math.hypot(ll[0] - v.lat, (ll[1] - v.lng) * Math.cos(rad(v.lat)));
+      const k = spots.reduce((a, b) => (far(b[1]) < far(a[1]) ? b : a))[0];
+      (all[k] = all[k] || []).push(v);
+    });
+    return all;
   }
+  // 저장된 모든 지역의 목록을 읽음. 아직 지역별 저장이 없으면 옛 목록을 나눠 옮김
+  function readViews() {
+    let raw = null;
+    try { raw = localStorage.getItem(VIEWS_KEY); } catch (e) { return {}; }
+    if (raw === null) {
+      const all = splitOldViews();
+      try { localStorage.setItem(VIEWS_KEY, JSON.stringify(all)); } catch (e) { /* 저장 불가 시 이번 화면에서만 씀 */ }
+      return all;
+    }
+    try { const d = JSON.parse(raw); return d && typeof d === 'object' && !Array.isArray(d) ? d : {}; } catch (e) { return {}; }
+  }
+  function loadViews() {
+    const d = readViews()[VIEW_REGION];
+    views = Array.isArray(d) ? d.filter(validView) : [];
+  }
+  // 저장할 때는 저장소를 다시 읽어 지금 지역 칸만 바꿈(다른 지역을 연 창이 저장한 것을 덮어쓰지 않게)
   function storeViews() {
-    try { localStorage.setItem(VIEWS_KEY, JSON.stringify(views)); return true; } catch (e) { TMS.panels.toast('보기 프리셋을 저장하지 못함(브라우저 저장소 사용 불가)'); return false; }
+    try {
+      const all = readViews();
+      if (views.length) all[VIEW_REGION] = views; else delete all[VIEW_REGION];
+      localStorage.setItem(VIEWS_KEY, JSON.stringify(all));
+      return true;
+    } catch (e) { TMS.panels.toast('보기 프리셋을 저장하지 못함(브라우저 저장소 사용 불가)'); return false; }
   }
   function currentView(name) {
     const c = map.getCenter();
@@ -1055,6 +1090,71 @@
       renderViews();
     }
   }
+  // 끌어서 순서 바꾸기(마우스·펜): 줄을 4px 넘게 끌면 옮기기 시작하고, 놓은 자리로 순서를 바꿔 저장함. Esc를 누르면 그만둠.
+  // 끄는 동안 다른 줄은 한 칸씩 비켜 놓을 자리를 보여 주고, 창 위·아래 끝에 가까이 가면 목록을 넘김.
+  // 손가락으로는 목록을 밀어 넘기는 데 쓰므로 듣지 않음. 숫자키·장치 단추 번호는 바뀐 순서를 따름
+  let skipClick = false;   // 끌고 난 바로 뒤의 누름은 "이동"으로 듣지 않음
+  function bindViewSort(panel) {
+    const list = document.getElementById('view-list');
+    if (!list) return;
+    const START = 4, EDGE = 28, SCROLL_MAX = 12;
+    let drag = null, raf = 0;
+    const place = () => {
+      const d = drag, dy = d.y - d.y0 + (panel.scrollTop - d.s0);
+      const off = Math.max(-d.from * d.step, Math.min((d.rows.length - 1 - d.from) * d.step, dy));
+      d.to = d.from + Math.round(off / d.step);
+      d.rows.forEach((row, i) => {
+        const shift = i === d.from ? off : (i > d.from && i <= d.to) ? -d.step : (i < d.from && i >= d.to) ? d.step : 0;
+        row.style.transform = shift ? `translateY(${shift}px)` : '';
+      });
+    };
+    const scroll = () => {
+      raf = 0;
+      if (!drag || !drag.on) return;
+      const b = panel.getBoundingClientRect();
+      const v = drag.y < b.top + EDGE ? drag.y - (b.top + EDGE) : drag.y > b.bottom - EDGE ? drag.y - (b.bottom - EDGE) : 0;
+      if (v) { const s = panel.scrollTop; panel.scrollTop += Math.max(-SCROLL_MAX, Math.min(SCROLL_MAX, v * 0.4)); if (panel.scrollTop !== s) place(); }
+      raf = requestAnimationFrame(scroll);
+    };
+    const end = commit => {
+      const d = drag;
+      if (!d) return;
+      drag = null;
+      cancelAnimationFrame(raf); raf = 0;
+      if (!d.on) return;
+      try { list.releasePointerCapture(d.id); } catch (e) { /* 이미 풀림 */ }
+      list.classList.remove('is-sorting');
+      skipClick = true; setTimeout(() => { skipClick = false; }, 0);
+      if (commit && d.to !== d.from) { views.splice(d.to, 0, views.splice(d.from, 1)[0]); if (!storeViews()) loadViews(); }
+      renderViews();
+    };
+    list.addEventListener('pointerdown', e => {
+      if (e.button !== 0 || e.pointerType === 'touch' || (drag && drag.on)) return;
+      const row = e.target.closest('.view-row');
+      drag = null;
+      if (!row || e.target.closest('.view-row__act')) return;
+      const rows = Array.from(list.querySelectorAll('.view-row')), from = rows.indexOf(row);
+      if (rows.length < 2) return;
+      drag = { id: e.pointerId, from, to: from, rows, y0: e.clientY, y: e.clientY, s0: panel.scrollTop, step: rows[1].getBoundingClientRect().top - rows[0].getBoundingClientRect().top, on: false };
+    });
+    list.addEventListener('pointermove', e => {
+      if (!drag || e.pointerId !== drag.id) return;
+      if (!(e.buttons & 1)) { end(false); return; }   // 목록 밖에서 단추를 뗀 경우
+      drag.y = e.clientY;
+      if (!drag.on) {
+        if (Math.abs(drag.y - drag.y0) < START) return;
+        drag.on = true;
+        try { list.setPointerCapture(drag.id); } catch (err) { /* 잡지 못해도 목록 안에서는 움직임 */ }
+        list.classList.add('is-sorting');
+        drag.rows[drag.from].classList.add('is-drag');
+        raf = requestAnimationFrame(scroll);
+      }
+      place();
+    });
+    list.addEventListener('pointerup', e => { if (drag && e.pointerId === drag.id) end(true); });
+    list.addEventListener('pointercancel', e => { if (drag && e.pointerId === drag.id) end(false); });
+    document.addEventListener('keydown', e => { if (e.key === 'Escape' && drag && drag.on) { e.preventDefault(); end(false); } });
+  }
   function bindViews() {
     loadViews();
     const p = document.getElementById('view-panel'), b = document.getElementById('btn-views');
@@ -1066,13 +1166,14 @@
     document.getElementById('view-name').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); saveView(); } });
     document.getElementById('view-list').addEventListener('click', e => {
       const btn = e.target.closest('[data-act]'), row = e.target.closest('.view-row');
-      if (!btn || !row || mode !== '3d' || !map) return;
+      if (skipClick || !btn || !row || mode !== '3d' || !map) return;
       const i = +row.dataset.i, v = views[i];
       if (!v) return;
       if (btn.dataset.act === 'go') goView(v);
       else if (btn.dataset.act === 'set') { views[i] = currentView(v.name); if (!storeViews()) loadViews(); renderViews(); }
       else if (btn.dataset.act === 'del') { views.splice(i, 1); if (!storeViews()) loadViews(); renderViews(); }
     });
+    bindViewSort(p);
     // 숫자키: 1~9는 목록의 첫째~아홉째, 0은 열째 프리셋으로 이동. 글자를 적는 중이거나 3차원 지도가 보이지 않으면 듣지 않음
     document.addEventListener('keydown', e => {
       if (e.repeat || e.metaKey || e.ctrlKey || e.altKey || e.target.closest('input, textarea, select, [contenteditable]')) return;

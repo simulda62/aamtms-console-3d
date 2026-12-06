@@ -419,6 +419,11 @@ body:not(.map-3d) .dev-sec--3d { display: none; }
 .view-list { display: flex; flex-direction: column; gap: 2px; margin: 0 -6px 10px; }
 .view-list:empty { display: none; }
 .view-row { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; }
+/* 끌어서 순서 바꾸기: 끄는 줄은 손을 따라가고 다른 줄은 한 칸씩 비켜 놓을 자리를 보여 줌 */
+.view-list.is-sorting { user-select: none; cursor: grabbing; }
+.view-list.is-sorting .view-row { transition: transform .12s ease; }
+.view-list.is-sorting .view-row > * { pointer-events: none; }
+.view-list.is-sorting .view-row.is-drag { position: relative; z-index: 1; transition: none; background: #2a2a2a; box-shadow: 0 0 0 1px var(--line-2); }
 .view-row__go {
   padding: 5px 6px; background: none; border: 0; color: var(--text); font-size: 12.5px; text-align: left;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: pointer;
