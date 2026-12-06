@@ -7,13 +7,13 @@
 <!-- 지도 라이브러리·웹 글꼴은 vendor/에 함께 둠(오프라인판). 외부 자원은 지도 타일(3차원 보기는 지형 높이 타일 포함)뿐이며, 운영 환경(망 분리)에서는 타일도 내부에 두어야 함. -->
 <link rel="stylesheet" href="vendor/fonts/fonts.css">
 <link rel="stylesheet" href="vendor/leaflet/leaflet.css">
-<link rel="stylesheet" href="css/console.css?v=1dfdb8b">
+<link rel="stylesheet" href="css/console.css?v=e460138">
 </head>
 <body data-view="main">
 
 <!-- 상단 표시줄 -->
 <header class="topbar">
-  <div class="brand"><img class="brand__logo" src="img/logo_ab.svg?v=1dfdb8b" alt="로고"><span class="brand__name">AAM TMS</span><span class="brand__sub">내부 관제</span></div>
+  <div class="brand"><img class="brand__logo" src="img/logo_ab.svg?v=e460138" alt="로고"><span class="brand__name">AAM TMS</span><span class="brand__sub">내부 관제</span></div>
   <nav class="tabs" id="tabs"></nav>
   <div class="top-right">
     <span class="screen-pos" id="screen-pos" hidden></span>
@@ -106,13 +106,13 @@
 
       <div class="map-ctl">
         <div class="ctl-top">
-          <!-- 3D 마우스 단추(3차원 보기에서만, 장치 읽기 기능이 있는 브라우저에서만 보임) -->
-          <button type="button" class="ctl-btn" id="btn-spm" title="3D 마우스" aria-expanded="false">
-            <svg viewBox="0 0 20 20"><ellipse cx="10" cy="13.2" rx="6.6" ry="3"/><path d="M6.4 12.4V8.6a3.6 3.6 0 0 1 7.2 0v3.8"/></svg>
-          </button>
           <!-- 보기 프리셋 단추(3차원 보기에서만 보임). 맨 왼쪽에 두어 나타나고 사라질 때 옆 단추가 밀리지 않게 함 -->
           <button type="button" class="ctl-btn" id="btn-views" title="보기 프리셋" aria-expanded="false">
             <svg viewBox="0 0 20 20"><path d="M6 3.5h8v13l-4-3.3-4 3.3z"/></svg>
+          </button>
+          <!-- 입력 장치 단추(3D 마우스·스트림덱). 장치 읽기 기능이 있는 브라우저에서만 보임 -->
+          <button type="button" class="ctl-btn" id="btn-dev" title="입력 장치" aria-expanded="false">
+            <svg viewBox="0 0 20 20"><ellipse cx="10" cy="13.2" rx="6.6" ry="3"/><path d="M6.4 12.4V8.6a3.6 3.6 0 0 1 7.2 0v3.8"/></svg>
           </button>
           <!-- 지도 보기 전환: 2차원(평면 지도) / 3차원(지형·고도). 3차원은 처음 켤 때 라이브러리를 불러옴 -->
           <div class="view-seg" id="view-seg" role="group" aria-label="지도 보기 전환">
@@ -165,20 +165,30 @@
               <button type="button" class="btn btn--sm btn--primary" id="view-save">저장</button>
             </div>
           </div>
-          <!-- 3D 마우스(3차원 보기 전용): 연결·속도·방향(js/spacemouse.js, js/map3d_view.js) -->
-          <div class="view-panel spm-panel" id="spm-panel">
-            <h4>3D 마우스</h4>
-            <div class="spm-dev">
-              <span class="spm-dev__name" id="spm-name">연결 안 됨</span>
-              <button type="button" class="btn btn--sm" id="spm-connect">연결</button>
+          <!-- 입력 장치: 3D 마우스(3차원 보기 전용, js/spacemouse.js·js/map3d_view.js)와 스트림덱+(js/streamdeck.js) -->
+          <div class="dev-panel" id="dev-panel">
+            <div class="dev-sec dev-sec--3d">
+              <h4>3D 마우스</h4>
+              <div class="spm-dev">
+                <span class="spm-dev__name" id="spm-name">연결 안 됨</span>
+                <button type="button" class="btn btn--sm" id="spm-connect">연결</button>
+              </div>
+              <label class="spm-rng"><span>이동 속도</span><input type="range" id="spm-move" min="0.2" max="3" step="0.1" value="1"></label>
+              <label class="spm-rng"><span>회전 속도</span><input type="range" id="spm-turn" min="0.2" max="3" step="0.1" value="1"></label>
+              <label class="spm-rng"><span>확대 속도</span><input type="range" id="spm-zoom" min="0.2" max="3" step="0.1" value="1"></label>
+              <label class="spm-chk"><input type="checkbox" id="spm-inv-move"> 이동 반대로</label>
+              <label class="spm-chk"><input type="checkbox" id="spm-inv-turn"> 회전 반대로</label>
+              <label class="spm-chk"><input type="checkbox" id="spm-inv-tilt"> 기울기 반대로</label>
+              <label class="spm-chk"><input type="checkbox" id="spm-inv-zoom"> 확대 반대로</label>
             </div>
-            <label class="spm-rng"><span>이동 속도</span><input type="range" id="spm-move" min="0.2" max="3" step="0.1" value="1"></label>
-            <label class="spm-rng"><span>회전 속도</span><input type="range" id="spm-turn" min="0.2" max="3" step="0.1" value="1"></label>
-            <label class="spm-rng"><span>확대 속도</span><input type="range" id="spm-zoom" min="0.2" max="3" step="0.1" value="1"></label>
-            <label class="spm-chk"><input type="checkbox" id="spm-inv-move"> 이동 반대로</label>
-            <label class="spm-chk"><input type="checkbox" id="spm-inv-turn"> 회전 반대로</label>
-            <label class="spm-chk"><input type="checkbox" id="spm-inv-tilt"> 기울기 반대로</label>
-            <label class="spm-chk"><input type="checkbox" id="spm-inv-zoom"> 확대 반대로</label>
+            <div class="dev-sec">
+              <h4>스트림덱</h4>
+              <div class="spm-dev">
+                <span class="spm-dev__name" id="sd-name">연결 안 됨</span>
+                <button type="button" class="btn btn--sm" id="sd-connect">연결</button>
+              </div>
+              <label class="spm-rng"><span>화면 밝기</span><input type="range" id="sd-bright" min="10" max="100" step="5" value="70"></label>
+            </div>
           </div>
           <div class="ctl-col">
             <button type="button" class="ctl-btn" id="zoom-in" title="확대">+</button>
@@ -439,16 +449,17 @@
 <div class="closed-overlay">연동 창 종료 요청을 받음. 이 창은 닫아도 됨.</div>
 
 <script src="vendor/leaflet/leaflet.js"></script>
-<script src="js/config.js?v=1dfdb8b"></script>
-<script src="js/i18n.js?v=1dfdb8b"></script>
-<script src="js/mock_source.js?v=1dfdb8b"></script>
-<script src="js/abfap_source.js?v=1dfdb8b"></script>
-<script src="js/store.js?v=1dfdb8b"></script>
-<script src="js/map_view.js?v=1dfdb8b"></script>
-<script src="js/spacemouse.js?v=1dfdb8b"></script>
-<script src="js/map3d_view.js?v=1dfdb8b"></script>
-<script src="js/panels.js?v=1dfdb8b"></script>
-<script src="js/ontology.js?v=1dfdb8b"></script>
-<script src="js/app.js?v=1dfdb8b"></script>
+<script src="js/config.js?v=e460138"></script>
+<script src="js/i18n.js?v=e460138"></script>
+<script src="js/mock_source.js?v=e460138"></script>
+<script src="js/abfap_source.js?v=e460138"></script>
+<script src="js/store.js?v=e460138"></script>
+<script src="js/map_view.js?v=e460138"></script>
+<script src="js/spacemouse.js?v=e460138"></script>
+<script src="js/map3d_view.js?v=e460138"></script>
+<script src="js/panels.js?v=e460138"></script>
+<script src="js/ontology.js?v=e460138"></script>
+<script src="js/app.js?v=e460138"></script>
+<script src="js/streamdeck.js?v=e460138"></script>
 </body>
 </html>

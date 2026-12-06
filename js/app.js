@@ -154,6 +154,7 @@
       .sort((x, y) => ST[x.st].rank - ST[y.st].rank || x.a.virtual - y.a.virtual || x.a.id.localeCompare(y.a.id))
       .map(o => o.a.id);
   }
+  TMS.app = { sortedIds };   // 화면 목록과 같은 기체 순서(입력 장치의 다음·이전 선택에 씀)
   function initKeys() {
     document.addEventListener('keydown', e => {
       if (e.target.closest('input, textarea, select') || e.metaKey || e.ctrlKey || e.altKey) return;

@@ -330,9 +330,15 @@ body[data-view="detail"] .asset, body[data-view="detail_events"] .asset { grid-t
   .ctl-top .ctl-btn--text { width: 38px; padding: 0; gap: 0; justify-content: center; }
   .ctl-top .ctl-btn--text span { display: none; }
 }
-@container mapwrap (max-width: 720px) {
+/* 입력 장치 단추가 하나 늘어난 만큼, 간격을 줄이고 보기 전환을 글자만 남겨 전체 폭을 예전과 같게 맞춤 */
+@container mapwrap (max-width: 1160px) {
+  .ctl-top { gap: 6px; }
   .view-seg svg { display: none; }
   .view-seg button { padding: 0 9px; }
+}
+@container mapwrap (max-width: 720px) {
+  .ctl-top { gap: 4px; }
+  .ctl-top > .ctl-btn { width: 30px; }
 }
 .leaflet-container { font: inherit; background: #0e0e0e; }
 .map--satellite .leaflet-tile-pane { filter: contrast(1.12) saturate(1.15) brightness(.95); }
@@ -386,10 +392,16 @@ body[data-view="detail"] .asset, body[data-view="detail_events"] .asset { grid-t
 .view-panel.is-open { display: block; }
 .view-panel h4 { margin: 0 0 8px; font-size: 11px; font-weight: 700; letter-spacing: .12em; color: var(--text); }
 body:not(.map-3d) #btn-views, body:not(.map-3d) .view-panel { display: none; }
-/* 3D 마우스(3차원 보기 전용, 장치 읽기 기능이 없는 브라우저에서는 단추를 숨김) */
-body:not(.map-3d) #btn-spm, body.no-hid #btn-spm { display: none; }
-#btn-spm { position: relative; }
-#btn-spm.is-linked::after { content: ""; position: absolute; top: 6px; right: 6px; width: 5px; height: 5px; border-radius: 50%; background: var(--accent); }
+/* 입력 장치(3D 마우스·스트림덱): 장치 읽기 기능이 없는 브라우저에서는 단추를 숨김. 3D 마우스 칸은 3차원 보기에서만 보임 */
+body.no-hid #btn-dev { display: none; }
+#btn-dev { position: relative; }
+#btn-dev.is-linked-spm::after, #btn-dev.is-linked-sd::after { content: ""; position: absolute; top: 6px; right: 6px; width: 5px; height: 5px; border-radius: 50%; background: var(--accent); }
+.dev-panel { display: none; width: 196px; max-height: 62vh; overflow-y: auto; padding: 14px 16px; background: rgba(24, 24, 24, .95); border: 1px solid var(--line-2); font-size: 13px; }
+.dev-panel.is-open { display: block; }
+.dev-panel h4 { margin: 0 0 8px; font-size: 11px; font-weight: 700; letter-spacing: .12em; color: var(--text); }
+.dev-sec + .dev-sec { margin-top: 14px; }
+body:not(.map-3d) .dev-sec--3d { display: none; }
+body:not(.map-3d) .dev-sec--3d + .dev-sec { margin-top: 0; }
 .spm-dev { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 6px; margin-bottom: 10px; }
 .spm-dev__name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; color: var(--text-2); }
 .spm-rng { display: grid; grid-template-columns: 62px minmax(0, 1fr); align-items: center; gap: 8px; padding: 3px 0; font-size: 12.5px; }

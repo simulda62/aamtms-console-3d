@@ -894,7 +894,6 @@
   function show2d() {
     mode = '2d';
     openViews(false);
-    openSpm(false);
     if (el3d) el3d.hidden = true;
     el2d.hidden = false;
     view2d.ensure(el2d);
@@ -1045,7 +1044,7 @@
       const lp = document.getElementById('layer-panel'), lb = document.getElementById('btn-layers');
       if (lp) lp.classList.remove('is-open');
       if (lb) lb.classList.remove('is-on');
-      openSpm(false);
+      openDev(false);
       renderViews();
     }
   }
@@ -1129,8 +1128,8 @@
   }
   function spmSync() {
     const SM = TMS.spacemouse, on = SM.connected();
-    const b = document.getElementById('btn-spm'), n = document.getElementById('spm-name'), c = document.getElementById('spm-connect');
-    if (b) b.classList.toggle('is-linked', on);
+    const b = document.getElementById('btn-dev'), n = document.getElementById('spm-name'), c = document.getElementById('spm-connect');
+    if (b) b.classList.toggle('is-linked-spm', on);
     if (n) {
       // 장치 이름은 번역하지 않음
       if (on) n.setAttribute('translate', 'no'); else n.removeAttribute('translate');
@@ -1140,8 +1139,8 @@
     if (c) c.textContent = on ? '끊기' : '연결';
     if (!on) { spmAx = null; spmDown = []; }
   }
-  function openSpm(open) {
-    const p = document.getElementById('spm-panel'), b = document.getElementById('btn-spm');
+  function openDev(open) {
+    const p = document.getElementById('dev-panel'), b = document.getElementById('btn-dev');
     if (!p || !b) return;
     p.classList.toggle('is-open', open);
     b.classList.toggle('is-on', open);
@@ -1155,7 +1154,7 @@
     }
   }
   function bind3dMouse() {
-    const SM = TMS.spacemouse, b = document.getElementById('btn-spm'), p = document.getElementById('spm-panel');
+    const SM = TMS.spacemouse, b = document.getElementById('btn-dev'), p = document.getElementById('dev-panel');
     if (!SM || !SM.supported || !b || !p) { document.body.classList.add('no-hid'); return; }
     try {
       const o = JSON.parse(localStorage.getItem(SPM_KEY) || '{}') || {};
@@ -1175,9 +1174,9 @@
       el.checked = spm[k];
       el.addEventListener('change', () => { spm[k] = el.checked; store(); });
     });
-    b.addEventListener('click', () => openSpm(!p.classList.contains('is-open')));
+    b.addEventListener('click', () => openDev(!p.classList.contains('is-open')));
     const lb = document.getElementById('btn-layers');
-    if (lb) lb.addEventListener('click', () => openSpm(false));
+    if (lb) lb.addEventListener('click', () => openDev(false));
     const c = document.getElementById('spm-connect');
     if (c) c.addEventListener('click', () => {
       if (SM.connected()) SM.disconnect();
@@ -1231,8 +1230,31 @@
     if (r) map.easeTo({ center: centerFor(r), duration: 400 });
   }
 
+  // 다이얼처럼 한 칸씩 들어오는 입력으로 방향·기울기·확대를 조금씩 바꿈. 잇달아 들어오면 목표 값을 이어 쌓아 끊기지 않게 함
+  let nudgeTo = null, nudgeUntil = 0;
+  function nudge(d) {
+    if (mode !== '3d' || !map) return;
+    const now = performance.now();
+    const base = nudgeTo && now < nudgeUntil ? nudgeTo : { bearing: map.getBearing(), pitch: map.getPitch(), zoom: map.getZoom() };
+    nudgeTo = {
+      bearing: base.bearing + (d.bearing || 0),
+      pitch: Math.max(0, Math.min(map.getMaxPitch(), base.pitch + (d.pitch || 0))),
+      zoom: Math.max(map.getMinZoom(), Math.min(map.getMaxZoom(), base.zoom + (d.zoom || 0))),
+    };
+    nudgeUntil = now + 220;
+    userMoved = true;
+    // 따라가기 중에는 화면마다 중심을 다시 맞추므로(움직임이 끊김) 바로 옮기고, 아니면 짧게 이어 움직임
+    if (S.follow) map.jumpTo(nudgeTo);
+    else map.easeTo({ ...nudgeTo, duration: 140, easing: t => t, essential: true });
+  }
+
   TMS.mapView = {
     ensure, focus,
+    // 바깥 입력 장치(js/streamdeck.js)가 쓰는 자리: 프리셋 목록·이동, 시점 값 읽기·조금씩 바꾸기
+    presets: () => views.map(v => ({ name: v.name, on: mode === '3d' && sameView(v) })),
+    goPreset(i) { const v = views[i]; if (v && mode === '3d' && map) goView(v); },
+    cam: () => (mode === '3d' && map ? { bearing: map.getBearing(), pitch: map.getPitch(), zoom: map.getZoom() } : null),
+    nudge,
     update() { if (mode === '3d' && ready) update(); else if (mode !== '3d') view2d.update(); },
     is3d: () => mode === '3d',
     setMode,
