@@ -370,8 +370,11 @@ body[data-view="detail"] .asset, body[data-view="detail_events"] .asset { grid-t
 }
 .cop-chip span { color: var(--accent); padding-left: 12px; border-left: 1px solid var(--line-2); }
 
-.map-ctl { top: 14px; right: 14px; display: flex; flex-direction: column; align-items: flex-end; gap: 10px; }
-.ctl-row { display: flex; align-items: flex-start; gap: 10px; }
+/* 조작부는 지도 아래쪽까지 자리를 잡아 두어, 펼친 창(배경·표시, 보기 프리셋, 입력 장치)이 지도 높이를 넘지 않고 창 안에서 스크롤되게 함.
+   빈 자리는 누를 수 없게 해서 그 밑의 지도·계기 조작을 막지 않음 */
+.map-ctl { top: 14px; right: 14px; bottom: 40px; display: flex; flex-direction: column; align-items: flex-end; gap: 10px; pointer-events: none; }
+.ctl-row { display: flex; align-items: flex-start; gap: 10px; flex: 1 1 0; min-height: 0; }
+.ctl-top, .ctl-row > * { pointer-events: auto; }
 .ctl-btn {
   width: 38px; height: 38px; display: grid; place-items: center; background: rgba(24, 24, 24, .94); border: 1px solid var(--line-2);
   color: var(--text); font-size: 20px; font-weight: 300;
@@ -384,11 +387,11 @@ body[data-view="detail"] .asset, body[data-view="detail_events"] .asset { grid-t
 .ctl-col .ctl-btn + .ctl-btn { border-top: none; }
 .ctl-col .ctl-btn:nth-child(3) { margin-top: 10px; border-top: 1px solid var(--line-2); }
 .layer-panel {
-  display: none; width: 196px; max-height: 62vh; overflow-y: auto; padding: 14px 16px; background: rgba(24, 24, 24, .95); border: 1px solid var(--line-2); font-size: 13px;
+  display: none; width: 196px; max-height: min(62vh, 100%); overflow-y: auto; padding: 14px 16px; background: rgba(24, 24, 24, .95); border: 1px solid var(--line-2); font-size: 13px;
 }
 .layer-panel.is-open { display: block; }
 /* 보기 프리셋(3차원 보기 전용): 저장한 시점 목록 + 이름·저장 */
-.view-panel { display: none; width: 196px; max-height: 62vh; overflow-y: auto; padding: 14px 16px; background: rgba(24, 24, 24, .95); border: 1px solid var(--line-2); font-size: 13px; }
+.view-panel { display: none; width: 196px; max-height: min(62vh, 100%); overflow-y: auto; padding: 14px 16px; background: rgba(24, 24, 24, .95); border: 1px solid var(--line-2); font-size: 13px; }
 .view-panel.is-open { display: block; }
 .view-panel h4 { margin: 0 0 8px; font-size: 11px; font-weight: 700; letter-spacing: .12em; color: var(--text); }
 body:not(.map-3d) #btn-views, body:not(.map-3d) .view-panel { display: none; }
@@ -396,7 +399,7 @@ body:not(.map-3d) #btn-views, body:not(.map-3d) .view-panel { display: none; }
 body.no-hid #btn-dev { display: none; }
 #btn-dev { position: relative; }
 #btn-dev.is-linked-spm::after, #btn-dev.is-linked-sd::after { content: ""; position: absolute; top: 6px; right: 6px; width: 5px; height: 5px; border-radius: 50%; background: var(--accent); }
-.dev-panel { display: none; width: 196px; max-height: 62vh; overflow-y: auto; padding: 14px 16px; background: rgba(24, 24, 24, .95); border: 1px solid var(--line-2); font-size: 13px; }
+.dev-panel { display: none; width: 196px; max-height: min(62vh, 100%); overflow-y: auto; padding: 14px 16px; background: rgba(24, 24, 24, .95); border: 1px solid var(--line-2); font-size: 13px; }
 .dev-panel.is-open { display: block; }
 .dev-panel h4 { margin: 0 0 8px; font-size: 11px; font-weight: 700; letter-spacing: .12em; color: var(--text); }
 .dev-head { display: flex; align-items: center; justify-content: space-between; margin: -4px -6px 12px 0; padding-bottom: 8px; border-bottom: 1px solid var(--line-2); }
@@ -404,7 +407,6 @@ body.no-hid #btn-dev { display: none; }
 .dev-head .icon-btn { font-size: 14px; padding: 4px 6px; }
 .dev-sec + .dev-sec { margin-top: 14px; }
 body:not(.map-3d) .dev-sec--3d { display: none; }
-body:not(.map-3d) .dev-sec--3d + .dev-sec { margin-top: 0; }
 .spm-dev { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 6px; margin-bottom: 10px; }
 .spm-dev__name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; color: var(--text-2); }
 .spm-rng { display: grid; grid-template-columns: 62px minmax(0, 1fr); align-items: center; gap: 8px; padding: 3px 0; font-size: 12.5px; }
