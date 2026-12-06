@@ -1146,6 +1146,7 @@
     b.classList.toggle('is-on', open);
     b.setAttribute('aria-expanded', open ? 'true' : 'false');
     if (open) {
+      b.classList.remove('is-hint');
       // 다른 패널과 같은 자리에 뜨므로 하나만 엶
       openViews(false);
       const lp = document.getElementById('layer-panel'), lb = document.getElementById('btn-layers');
@@ -1177,6 +1178,15 @@
     b.addEventListener('click', () => openDev(!p.classList.contains('is-open')));
     const lb = document.getElementById('btn-layers');
     if (lb) lb.addEventListener('click', () => openDev(false));
+    // 닫기: 창만 닫음(연결은 그대로). 다시 여는 단추 자리를 알 수 있도록 잠깐 강조함(배경·표시 창과 같은 방식)
+    const x = document.getElementById('dev-close');
+    let hintT = 0;
+    if (x) x.addEventListener('click', () => {
+      openDev(false);
+      b.classList.add('is-hint');
+      clearTimeout(hintT);
+      hintT = setTimeout(() => b.classList.remove('is-hint'), 2400);
+    });
     const c = document.getElementById('spm-connect');
     if (c) c.addEventListener('click', () => {
       if (SM.connected()) SM.disconnect();
